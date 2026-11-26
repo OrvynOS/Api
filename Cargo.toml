@@ -1,0 +1,47 @@
+[package]
+name = "orvyn-api"
+version = "0.1.0"
+description = "Orvyn's API server (axum): the developer API, the app's /api routes, OAuth, MCP and the webhooks, on orvyn-core."
+edition = "2024"
+license = "LicenseRef-Proprietary"
+repository = "https://github.com/OrvynOS/Api"
+publish = false
+
+[dependencies]
+orvyn-core = { git = "https://github.com/OrvynOS/Core", tag = "v0.1.0" }
+orvyn-mcp = { git = "https://github.com/OrvynOS/Core", tag = "v0.1.0" }
+orvyn-mail = { path = "mail" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+anyhow = "1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+axum = { version = "0.8", features = ["macros", "multipart"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+futures-util = "0.3"
+tower = { version = "0.5", features = ["util"] }
+chrono = "0.4"
+hex = "0.4"
+regex = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+alloy = { version = "2", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+postgresql_embedded = { version = "0.22", features = ["tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies"] }
+rand = "0.9"
+
+[profile.release]
+lto = "thin"
+
+# Line tables only for this crate, no debug info for dependencies (a small target/).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[workspace]
+members = ["mail"]

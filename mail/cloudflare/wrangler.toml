@@ -1,0 +1,8 @@
+# The Email Worker that forwards Orvyn Mail to the API. Deploy: `npx wrangler deploy` in this
+# folder, then `npx wrangler secret put MAIL_WEBHOOK_SECRET`.
+name = "orvyn-mail-inbound"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+ORVYN_MAIL_WEBHOOK = "https://api.orvyn.cash/api/mail/webhook"

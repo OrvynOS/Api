@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>{{TITLE}}</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: grid; place-items: center; }
+  canvas { display: block; image-rendering: pixelated; }
+  #msg { color: #ddd; font: 14px system-ui; padding: 16px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="game"></canvas></div>
+<script type="module">
+  const base = {{BASE_JSON}};
+  const t = {{T_JSON}};
+  const say = (m) => { const d = document.getElementById("stage"); d.textContent = ""; const p = document.createElement("div"); p.id = "msg"; p.textContent = m; d.append(p); };
+  // On-screen controls for touch screens: each pad holds the keys of the direction it's pushed.
+  function touchPads(held, changed) {
+    const bar = document.createElement("div");
+    bar.style.cssText = "position:fixed;left:0;right:0;bottom:16px;display:flex;justify-content:space-between;align-items:flex-end;padding:0 16px;pointer-events:none;user-select:none;-webkit-user-select:none";
+    const pad = (keys) => {
+      const p = document.createElement("div");
+      p.style.cssText = "width:120px;height:120px;border-radius:50%;background:#ffffff1a;border:1px solid #ffffff44;position:relative;pointer-events:auto;touch-action:none";
+      const knob = document.createElement("div");
+      knob.style.cssText = "position:absolute;left:40px;top:40px;width:40px;height:40px;border-radius:50%;background:#ffffffaa";
+      p.append(knob);
+      let mine = [];
+      const set = (next) => { for (const k of mine) held.delete(k); mine = next; for (const k of mine) held.add(k); changed(); };
+      const move = (e) => {
+        const r = p.getBoundingClientRect();
+        const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+        const d = Math.min(40, Math.hypot(dx, dy)), a = Math.atan2(dy, dx);
+        knob.style.transform = "translate(" + Math.cos(a) * d + "px," + Math.sin(a) * d + "px)";
+        const next = [];
+        if (d > 12) {
+          if (dy < -14) next.push(keys[0]);
+          if (dy > 14) next.push(keys[2]);
+          if (dx < -14) next.push(keys[1]);
+          if (dx > 14) next.push(keys[3]);
+        }
+        if (next.join() !== mine.join()) set(next);
+      };
+      let active = null;
+      p.addEventListener("pointerdown", (e) => { active = e.pointerId; try { p.setPointerCapture(e.pointerId); } catch {} move(e); });
+      p.addEventListener("pointermove", (e) => { if (e.pointerId === active) move(e); });
+      const end = () => { active = null; knob.style.transform = ""; set([]); };
+      p.addEventListener("pointerup", end);
+      p.addEventListener("pointercancel", end);
+      return p;
+    };
+    const rise = document.createElement("button");
+    rise.textContent = "Rise";
+    rise.style.cssText = "pointer-events:auto;touch-action:none;width:64px;height:64px;border-radius:50%;border:1px solid #ffffff44;background:#ffffff22;color:#fff;font:600 13px system-ui;margin:0 12px 28px";
+    rise.addEventListener("pointerdown", (e) => { e.preventDefault(); held.add("space"); changed(); });
+    for (const ev of ["pointerup", "pointercancel", "pointerleave"]) rise.addEventListener(ev, () => { if (held.delete("space")) changed(); });
+    const right = document.createElement("div");
+    right.style.cssText = "display:flex;align-items:flex-end";
+    right.append(rise, pad(["up", "left", "down", "right"]));
+    bar.append(pad(["w", "a", "s", "d"]), right);
+    document.body.append(bar);
+    return bar;
+  }
+
+  // A dream world: frames stream from Orvyn Worlds while the player holds keys.
+  async function world(game, q) {
+    const stage = document.getElementById("stage");
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const [w, h] = game.size || [640, 360];
+    canvas.width = w; canvas.height = h;
+    const fit = () => { const s = Math.min(innerWidth / w, innerHeight / h); canvas.style.width = Math.floor(w * s) + "px"; canvas.style.height = Math.floor(h * s) + "px"; };
+    fit(); addEventListener("resize", fit);
+    const hud = document.createElement("div");
+    hud.style.cssText = "position:fixed;top:10px;right:12px;color:#fff;font:600 13px system-ui;background:#0008;padding:4px 10px;border-radius:999px;display:none";
+    const panel = document.createElement("div");
+    panel.style.cssText = "position:fixed;inset:0;display:grid;place-content:center;gap:12px;text-align:center;color:#fff;font:15px system-ui;background:radial-gradient(circle at 50% 40%,#0006,#000d);padding:20px";
+    const note = document.createElement("div");
+    note.style.cssText = "position:fixed;left:10px;bottom:8px;right:10px;color:#fff9;font:11px system-ui;text-align:left";
+    document.body.append(hud, panel, note);
+    const show = (title, body, label, run) => {
+      panel.replaceChildren();
+      const t1 = document.createElement("div"); t1.textContent = title; t1.style.font = "700 24px system-ui";
+      const t2 = document.createElement("div"); t2.textContent = body || ""; t2.style.cssText = "max-width:420px;color:#ddd;white-space:pre-line";
+      panel.append(t1, t2);
+      if (label) { const b = document.createElement("button"); b.textContent = label; b.style.cssText = "justify-self:center;padding:10px 20px;border-radius:999px;border:0;background:#fff;color:#000;font:600 15px system-ui;cursor:pointer"; b.onclick = run; panel.append(b); }
+      panel.style.display = "grid";
+    };
+    const KEYS = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Space: "space", ShiftLeft: "shift", ShiftRight: "shift" };
+    const start = async () => {
+      show("Opening the world…", "");
+      const r = await fetch(base + "/world" + q, { method: "POST" }).then((x) => x.json().catch(() => ({}))).catch(() => ({ error: "couldn't reach Orvyn" }));
+      if (!r.url) return show("Can't open this world", r.error || "Try again in a minute.", "Try again", start);
+      if (r.notice) note.textContent = r.notice;
+      const ws = new WebSocket(r.url);
+      ws.binaryType = "blob";
+      const held = new Set();
+      let drawing = false, ended = false;
+      const sendKeys = () => ws.readyState === 1 && ws.send(JSON.stringify({ type: "keys", keys: [...held] }));
+      const down = (e) => { const k = KEYS[e.code]; if (!k) return; e.preventDefault(); if (!held.has(k)) { held.add(k); sendKeys(); } };
+      const up = (e) => { const k = KEYS[e.code]; if (!k) return; if (held.delete(k)) sendKeys(); };
+      addEventListener("keydown", down); addEventListener("keyup", up);
+      addEventListener("blur", () => { held.clear(); sendKeys(); });
+      // Touch screens: a move pad (left), a look pad (right) and a rise button.
+      const pads = matchMedia("(pointer: coarse)").matches ? touchPads(held, sendKeys) : null;
+      // Keep the session alive while keys are held still (the server ends idle sessions).
+      const beat = setInterval(sendKeys, 20000);
+      const finish = (title, body) => {
+        if (ended) return; ended = true;
+        pads?.remove();
+        clearInterval(beat); removeEventListener("keydown", down); removeEventListener("keyup", up);
+        hud.style.display = "none";
+        parent.postMessage({ type: "orvyn-world", status: "ended", message: body }, "*");
+        show(title, body, "Enter again", start);
+      };
+      ws.onmessage = async (m) => {
+        if (typeof m.data === "string") {
+          const v = JSON.parse(m.data);
+          if (v.type === "loading") show("Loading the world…", "The world model is waking up. Your time starts with the first frame.");
+          if (v.type === "ready") { panel.style.display = "none"; hud.style.display = "block"; hud.textContent = Math.round(v.seconds / 60) + " min"; canvas.focus?.(); }
+          else if (v.type === "time") hud.textContent = Math.floor(v.left / 60) + ":" + String(v.left % 60).padStart(2, "0");
+          else if (v.type === "busy") finish("Every world is busy", v.message);
+          else if (v.type === "error") finish("Can't open this world", v.message);
+          else if (v.type === "ended") finish("The session ended", v.reason === "time's up" ? "Your time in this world is up." : v.reason);
+          return;
+        }
+        // Drop frames that arrive while one is still decoding: never fall behind.
+        if (drawing) return;
+        drawing = true;
+        try { const bmp = await createImageBitmap(m.data); ctx.drawImage(bmp, 0, 0, w, h); bmp.close(); } finally { drawing = false; }
+      };
+      ws.onclose = () => finish("The session ended", "The connection closed.");
+      ws.onerror = () => finish("Lost the connection", "Check your connection and enter again.");
+    };
+    show(game.title, (game.description || "") + "\nW A S D to move, arrows to look, space to rise.", "Enter the world", start);
+  }
+
+  try {
+    const res = await fetch(base + "/file?t=" + encodeURIComponent(t));
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "couldn't load the game");
+    const version = Number(res.headers.get("x-game-version")) || 0;
+    const game = await res.json();
+    const q = "?t=" + encodeURIComponent(t);
+    if (game.format === "orvyn-world/1") await world(game, q);
+    else await engineGame(game, q, version);
+  } catch (e) {
+    say(e.message);
+  }
+
+  async function engineGame(game, q, version) {
+    const { play } = await import({{PLAYER_JSON}});
+    const send = (path, method, body) => fetch(base + path + q, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()).catch(() => ({}));
+    // Saves: what the player starts from, and the signed token for exactly that state.
+    let save = { data: {}, token: null };
+    const tokens = new Map();
+    if ((game.save || []).length) {
+      const s = await fetch(base + "/save" + q).then((r) => r.json()).catch(() => null);
+      if (s && s.token) save = s;
+    }
+    tokens.set(JSON.stringify(save.data), save.token);
+    const canon = (d) => JSON.stringify(Object.keys(d).sort().reduce((o, k) => ((o[k] = d[k]), o), {}));
+    const player = await play({
+      canvas: document.getElementById("game"),
+      wasm: {{WASM_JSON}},
+      game,
+      asset: (p) => base + "/assets/" + encodeURIComponent(p) + q,
+      save: (game.save || []).length && save.token ? {
+        data: save.data,
+        onChange: async (data) => {
+          const r = await send("/save", "PUT", { data });
+          if (r.saved && r.token) { tokens.set(canon(r.data), r.token); player.confirmSave(r.data); }
+        },
+      } : undefined,
+      onRun: async (run) => {
+        if (!game.leaderboard || !version) return;
+        const r = await send("/scores", "POST", { log: run.log, version, save: tokens.get(canon(run.log.start)) ?? tokens.get(JSON.stringify(run.log.start)) ?? null });
+        parent.postMessage({ type: "orvyn-score", ...r }, "*");
+      },
+      onEnd: (status, message) => parent.postMessage({ type: "orvyn-game", status, message }, "*"),
+      onError: (message) => parent.postMessage({ type: "orvyn-game", status: "error", message }, "*"),
+    });
+    tokens.set(canon(save.data), save.token);
+  }
+</script>
+</body>
+</html>

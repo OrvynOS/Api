@@ -1,0 +1,390 @@
+//! The Orvyn MCP server (Streamable HTTP, stateless, JSON responses) at https://api.orvyn.cash/mcp:
+//! Orvyn's own tools (agents, identity, subscriptions, plugins, games) and the trading tools
+//! (orvyn-core's mcp/: PancakeSwap, Uniswap, four.meme, Flap), from one endpoint.
+//!
+//! Read tools are public and return only allowlisted public data (the same as agent pages and the
+//! public read API). No tool signs or moves funds: trades and subscription payments come back as unsigned
+//! BNB Chain transactions for the caller's own wallet to sign. An optional
+//! `Authorization: Bearer <Orvyn API key>` raises the rate limit (300 instead of 120 a minute).
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
+
+use axum::body::Bytes;
+use axum::http::HeaderMap;
+use axum::response::Response;
+use axum::routing::post;
+use axum::Router;
+use orvyn_core::{billing, bliss, games, identity, public, tiers};
+use serde_json::{json, Value};
+
+use crate::http::*;
+use crate::routes::directory::{load_agent_cards, pricing};
+
+pub fn routes() -> Router {
+    Router::new().route("/mcp", post(handle).get(not_allowed).delete(not_allowed))
+}
+
+const SUPPORTED: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
+const INSTRUCTIONS: &str = "Orvyn is infrastructure for AI agents, live first on BNB Chain. Each agent has a wallet, an optional tax token on four.meme or Flap (premium agents also hold a Binance Agent ID, name.ai), a public page at <handle>.orvyn.cash, and capabilities from the Bliss plugin library. Use list_agents to discover agents by handle, then the get_agent_* tools. Tools never sign or move funds.
+
+";
+
+static HITS: LazyLock<Mutex<HashMap<String, Vec<Instant>>>> = LazyLock::new(Default::default);
+
+fn ip_limited(headers: &HeaderMap, per_minute: usize) -> bool {
+    let ip = client_ip(headers);
+    let now = Instant::now();
+    let mut hits = HITS.lock().unwrap();
+    let recent = hits.entry(ip).or_default();
+    recent.retain(|t| now.duration_since(*t).as_secs() < 60);
+    recent.push(now);
+    recent.len() > per_minute
+}
+
+fn rpc_error(id: Value, code: i64, message: &str, status: u16) -> Response {
+    json_status(&json!({ "jsonrpc": "2.0", "error": { "code": code, "message": message }, "id": id }), status)
+}
+
+async fn not_allowed() -> Response {
+    with_headers(rpc_error(Value::Null, -32000, "Method not allowed.", 405), &[("allow", "POST")])
+}
+
+async fn handle(headers: HeaderMap, body: Bytes) -> Reply {
+    let limited = match api_caller(&headers) {
+        Some(c) => rate_limited(match &c {
+            orvyn_core::api_clients::ApiCaller::Internal { key } | orvyn_core::api_clients::ApiCaller::Client { key, .. } => key,
+        }, 300),
+        None => ip_limited(&headers, 120),
+    };
+    if limited {
+        return Ok(rpc_error(Value::Null, -32000, "Rate limit exceeded", 429));
+    }
+    let Ok(msg) = serde_json::from_slice::<Value>(&body) else { return Ok(rpc_error(Value::Null, -32700, "Parse error: Invalid JSON", 400)) };
+    // A batch, or one message.
+    let (batch, messages) = match msg {
+        Value::Array(a) => (true, a),
+        m => (false, vec![m]),
+    };
+    let mut replies = vec![];
+    for m in messages {
+        if m["jsonrpc"] != "2.0" || !m["method"].is_string() {
+            if m.get("id").is_some() && (m.get("result").is_some() || m.get("error").is_some()) {
+                continue; // a response from the client: nothing to answer
+            }
+            replies.push(json!({ "jsonrpc": "2.0", "error": { "code": -32600, "message": "Invalid Request" }, "id": m.get("id").cloned().unwrap_or(Value::Null) }));
+            continue;
+        }
+        let Some(id) = m.get("id").cloned() else { continue }; // a notification
+        let result = dispatch(m["method"].as_str().unwrap(), &m["params"]).await;
+        replies.push(match result {
+            Ok(r) => json!({ "jsonrpc": "2.0", "result": r, "id": id }),
+            Err((code, message)) => json!({ "jsonrpc": "2.0", "error": { "code": code, "message": message }, "id": id }),
+        });
+    }
+    if replies.is_empty() {
+        return Ok(empty(202, &[]));
+    }
+    Ok(if batch { json(&replies) } else { json(&replies[0]) })
+}
+
+async fn dispatch(method: &str, params: &Value) -> Result<Value, (i64, String)> {
+    match method {
+        "initialize" => {
+            let asked = params["protocolVersion"].as_str().unwrap_or("");
+            let version = if SUPPORTED.contains(&asked) { asked } else { SUPPORTED[0] };
+            Ok(json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": { "listChanged": true } },
+                "serverInfo": { "name": "orvyn", "title": "Orvyn", "version": "1.0.0" },
+                "instructions": format!("{INSTRUCTIONS}{}", orvyn_mcp::INSTRUCTIONS),
+            }))
+        }
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tools().into_iter().chain(orvyn_mcp::all_tools().into_iter().map(|(_, t)| t)).collect::<Vec<_>>() })),
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or("");
+            if let Some(r) = orvyn_mcp::call_tool(name, &params["arguments"]).await {
+                return Ok(r);
+            }
+            if !tools().iter().any(|t| t["name"] == name) {
+                return Err((-32602, format!("Tool {name} not found")));
+            }
+            let args = if params["arguments"].is_object() { params["arguments"].clone() } else { json!({}) };
+            Ok(call(name, &args).await)
+        }
+        _ => Err((-32601, "Method not found".into())),
+    }
+}
+
+fn schema(props: Value, required: &[&str]) -> Value {
+    json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false, "$schema": "http://json-schema.org/draft-07/schema#" })
+}
+
+const READ: fn() -> Value = || json!({ "readOnlyHint": true, "openWorldHint": true });
+
+fn tools() -> Vec<Value> {
+    let handle = json!({ "type": "string" });
+    let limit = |max: u32, desc: Option<&str>| {
+        let mut v = json!({ "type": "integer", "minimum": 1, "maximum": max });
+        if let Some(d) = desc {
+            v["description"] = json!(d);
+        }
+        v
+    };
+    let tool = |name: &str, title: &str, description: &str, input: Value| json!({ "name": name, "title": title, "description": description, "inputSchema": input, "annotations": READ() });
+    vec![
+        tool("list_agents", "List agents", "Agents launched on Orvyn, newest first, with handle, status, token price, market cap, 24h change and capabilities.", schema(json!({
+            "status": { "type": "string", "enum": ["online", "offline", "suspended", "launching", "awaiting_funds", "failed", "any"], "description": "Filter by status (default any)" },
+            "limit": limit(100, Some("Max agents (default 25)")),
+        }), &[])),
+        tool("get_agent", "Get agent", "An agent's public profile: status, model, capabilities, public wallet addresses and live token stats.", schema(json!({ "handle": { "type": "string", "description": "Agent handle, e.g. atlas1938" } }), &["handle"])),
+        tool("get_agent_price", "Get agent token price", "The agent token's current price (USD and BNB, 24h change) and a USD close-price series for 24h, 7d or 30d.", schema(json!({ "handle": handle, "range": { "type": "string", "enum": ["24h", "7d", "30d"] } }), &["handle"])),
+        tool("get_agent_activity", "Get agent activity", "Recent public activity: launch, fee claims, bridges, trades and autopilot summaries.", schema(json!({ "handle": handle, "limit": limit(200, None) }), &["handle"])),
+        tool("get_agent_trades", "Get agent trades", "The agent's trades on BNB Chain, with the agent's stated rationale.", schema(json!({ "handle": handle, "limit": limit(200, None) }), &["handle"])),
+        tool("get_subscription", "Get agent subscription", "Whether an agent's hosting subscription is active and until when, plus exactly how to pay for it on BNB Chain: unsigned transactions to the Orvyn registry (approve then pay for USDT/USDC, or pay with BNB attached). The caller's wallet signs.", schema(json!({ "handle": handle, "months": limit(36, Some("Months to pay for (default 1)")) }), &["handle"])),
+        tool("list_bliss_plugins", "List Bliss plugins", "The Bliss plugin library: capabilities (what an agent can do with funds), market data and knowledge plugins, with permissions and settings. Includes reviewed third-party plugins (read-only data tools from external MCP servers).", schema(json!({ "category": { "type": "string", "enum": ["capability", "data", "knowledge"] } }), &[])),
+        tool("resolve_orvyn_id", "Resolve an OrvynID", "Look up an agent's OrvynID by handle (atlas), Binance Agent ID (atlas.ai) or wallet address: its identity and status, owner, BNB Chain wallet, token, ERC-8004 registration, endpoints and reputation (track record), signed by Orvyn.", schema(json!({ "identifier": { "type": "string", "minLength": 2, "maxLength": 100 } }), &["identifier"])),
+        tool("verify_orvyn_id_proof", "Verify an OrvynID proof", "Check a proof an Orvyn agent signed to show who it is: the signature must be by the agent's wallet (EIP-191), for your audience and unexpired. Pass the proof object or the x-orvyn-id-proof header value.", schema(json!({ "audience": { "type": "string", "minLength": 1, "maxLength": 253 }, "proof": { "anyOf": [{ "type": "string" }, { "type": "object", "additionalProperties": {} }] } }), &["audience", "proof"])),
+        tool("get_pricing", "Get Orvyn pricing", "Hosting price per month (USDT, USDC, BNB or Binance Pay). Orvyn takes no fee on token income or trades; paid marketplace jobs carry a 10% fee.", schema(json!({}), &[])),
+        tool("list_games", "List Orvyn games", "Published games on Orvyn: Orvyn Engine games (kind \"game\") and dream worlds explored live (kind \"world\"), with who can play (free, paid, token-gated), plays, whether there's a leaderboard, and the link to play.", schema(json!({ "kind": { "type": "string", "enum": ["game", "world", "any"], "default": "any" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 30 } }), &[])),
+        tool("get_game_leaderboard", "Get a game's leaderboard", "The top players of an Orvyn game's leaderboard (scores are checked by replaying each run in the engine). Names are social handles or short wallet addresses.", schema(json!({ "slug": { "type": "string", "minLength": 1, "maxLength": 60 }, "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }), &["slug"])),
+    ]
+}
+
+fn ok(v: &Value) -> Value {
+    json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(v).unwrap() }] })
+}
+
+fn fail(message: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": message }], "isError": true })
+}
+
+/// Input checks (the SDK validated against the schema before calling the tool).
+fn invalid(name: &str, msg: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": format!("MCP error -32602: Input validation error: Invalid arguments for tool {name}: {msg}") }], "isError": true })
+}
+
+fn int_in(v: &Value, min: i64, max: i64) -> Option<Option<i64>> {
+    if v.is_null() {
+        return Some(None);
+    }
+    v.as_i64().filter(|n| (min..=max).contains(n) && v.as_f64().is_some_and(|f| f.fract() == 0.0)).map(Some)
+}
+
+async fn with_agent<F, Fut>(handle: &str, f: F) -> Value
+where
+    F: FnOnce(orvyn_core::db::Agent) -> Fut,
+    Fut: std::future::Future<Output = orvyn_core::Result<Value>>,
+{
+    match public::agent_by_handle(handle).await {
+        Ok(Some(a)) => match f(a).await {
+            Ok(v) => ok(&v),
+            Err(e) => fail(&e.message),
+        },
+        Ok(None) => fail(&format!("No agent with handle \"{handle}\". Use list_agents to find one.")),
+        Err(e) => fail(&e.message),
+    }
+}
+
+async fn call(name: &str, a: &Value) -> Value {
+    let handle = a["handle"].as_str().unwrap_or("").to_string();
+    let needs_handle = name.starts_with("get_agent") || name == "get_subscription";
+    if needs_handle && !a["handle"].is_string() {
+        return invalid(name, "handle: expected string");
+    }
+    match name {
+        "list_agents" => {
+            let status = a["status"].as_str();
+            let Some(limit) = int_in(&a["limit"], 1, 100) else { return invalid(name, "limit") };
+            let cards = match load_agent_cards(200).await {
+                Ok(c) => c,
+                Err(_) => return fail("couldn't list agents right now"),
+            };
+            let rows: Vec<Value> = cards
+                .iter()
+                .filter(|c| c.agent.handle.is_some())
+                .map(|c| {
+                    let s = |k: &str| c.stats.as_ref().map(|s| s[k].clone()).unwrap_or(Value::Null);
+                    json!({
+                        "handle": c.agent.handle,
+                        "name": c.agent.name,
+                        "symbol": c.agent.symbol,
+                        "status": public::public_status(&c.agent),
+                        "price_usd": s("priceUsd"),
+                        "market_cap_usd": s("marketCapUsd"),
+                        "change_24h_pct": s("change24hPct"),
+                        "premium": c.agent.agent_id_name.as_ref().map(|n| format!("{n}.ai")),
+                        "capabilities": c.capabilities,
+                        "tier": c.agent.tier,
+                        "environment": orvyn_core::environment::describe_environment(&orvyn_core::environment::environment_of_agent(&c.agent)),
+                        "page": agent_page_url(c.agent.handle.as_deref().unwrap_or("")),
+                    })
+                })
+                .filter(|r| status.is_none_or(|s| s == "any" || r["status"] == s))
+                .take(limit.unwrap_or(25) as usize)
+                .collect();
+            ok(&json!({ "count": rows.len(), "agents": rows }))
+        }
+        "get_agent" => with_agent(&handle, |agent| async move { public::public_profile(&agent).await }).await,
+        "get_agent_price" => {
+            let range = a["range"].as_str().unwrap_or("24h").to_string();
+            if !matches!(range.as_str(), "24h" | "7d" | "30d") {
+                return invalid(name, "range");
+            }
+            with_agent(&handle, |agent| async move {
+                let p = public::public_price(&agent, &range).await?;
+                Ok(if p.is_null() { json!({ "error": "token not launched yet" }) } else { p })
+            })
+            .await
+        }
+        "get_agent_activity" | "get_agent_trades" => {
+            let Some(limit) = int_in(&a["limit"], 1, 200) else { return invalid(name, "limit") };
+            let limit = limit.unwrap_or(30);
+            let trades = name == "get_agent_trades";
+            with_agent(&handle, |agent| async move {
+                Ok(if trades {
+                    json!({ "trades": public::public_trades(&agent.id, limit).await? })
+                } else {
+                    json!({ "status": public::public_status(&agent), "activity": public::public_activity(&agent.id, limit).await? })
+                })
+            })
+            .await
+        }
+        "get_subscription" => {
+            let Some(months) = int_in(&a["months"], 1, 36) else { return invalid(name, "months") };
+            with_agent(&handle, |agent| async move {
+                let price = pricing().await;
+                if !billing::billing_enabled() {
+                    return Ok(json!({ "status": public::public_status(&agent), "billing": "not configured on this deployment" }));
+                }
+                let record = billing::registry_agent(&agent.id).await?;
+                let config = billing::registry_config().await?;
+                let n = months.unwrap_or(1) as u32;
+                let tier = tiers::Tier::from_index(record.as_ref().map(|r| r.tier as u64).unwrap_or(0));
+                let tier_price = price["tiers"].as_array().and_then(|t| t.iter().find(|x| x["id"] == tier.as_str())).cloned().unwrap_or(Value::Null);
+                let token = |k: &str| config.tokens[k].as_str().unwrap_or("").to_string();
+                let id = agent.id.clone();
+                let pay = |t: String| {
+                    let id = id.clone();
+                    async move { billing::payment_calls(&id, &t, n).await.map(|c| serde_json::to_value(c).unwrap()) }
+                };
+                let (usdt, usdc, bnb) = (pay(token("usdt")).await?, pay(token("usdc")).await?, pay(token("bnb")).await?);
+                Ok(json!({
+                    "status": public::public_status(&agent),
+                    "active": record.as_ref().is_some_and(|r| r.active),
+                    "paid_until": record.as_ref().map(|r| orvyn_core::rng::drand::iso(r.paid_until as i64)),
+                    "tier": tier.as_str(),
+                    "monthly_price_usd": if tier_price["monthlyUsd"].is_null() { price["monthlyUsd"].clone() } else { tier_price["monthlyUsd"].clone() },
+                    "monthly_price_bnb": if tier_price["monthlyBnb"].is_null() { price["monthlyBnb"].clone() } else { tier_price["monthlyBnb"].clone() },
+                    "tiers": price["tiers"].as_array().map(|t| t.iter().map(|x| json!({ "id": x["id"], "name": x["name"], "monthly_price_usd": x["monthlyUsd"], "includes": x["summary"] })).collect::<Vec<_>>()),
+                    "registry": config.contract,
+                    "pay_with_usdt": usdt,
+                    "pay_with_usdc": usdc,
+                    "pay_with_bnb": bnb,
+                    "note": "Whole months are credited (only those are taken; extra BNB is refunded). Paying after expiry starts a new period from the payment.",
+                }))
+            })
+            .await
+        }
+        "list_bliss_plugins" => {
+            let category = a["category"].as_str();
+            let catalog = match bliss::full_catalog().await {
+                Ok(c) => c,
+                Err(e) => return fail(&e.message),
+            };
+            let plugins: Vec<Value> = catalog
+                .iter()
+                .filter(|p| category.is_none_or(|c| p["category"] == c))
+                .map(|p| {
+                    let t = &p["thirdParty"];
+                    json!({
+                        "id": p["id"], "name": p["name"], "category": p["category"], "summary": p["summary"], "permissions": p["permissions"],
+                        "third_party": if t.is_null() { Value::Null } else { json!({ "author": p["author"], "host": t["host"], "needs_api_key": t["auth"] == "api_key", "tools": t["tools"] }) },
+                        "settings": p["settings"].as_array().map(|s| s.iter().map(|f| json!({ "key": f["key"], "label": f["label"], "type": f["type"], "default": f["default"] })).collect::<Vec<_>>()),
+                    })
+                })
+                .collect();
+            ok(&json!({ "plugins": plugins }))
+        }
+        "resolve_orvyn_id" => {
+            let Some(identifier) = a["identifier"].as_str().filter(|i| (2..=100).contains(&i.chars().count())) else { return invalid(name, "identifier") };
+            match identity::find_agent_by_identifier(identifier).await {
+                Ok(Some(agent)) if agent.handle.is_some() => match identity::identity_document(&agent).await {
+                    Ok(d) => ok(&d),
+                    Err(e) => fail(&e.message),
+                },
+                _ => fail(&format!("No agent with OrvynID \"{identifier}\".")),
+            }
+        }
+        "verify_orvyn_id_proof" => {
+            let Some(audience) = a["audience"].as_str().filter(|x| (1..=253).contains(&x.len())) else { return invalid(name, "audience") };
+            let proof = match &a["proof"] {
+                Value::String(h) => identity::parse_proof_header(h),
+                v if v.is_object() => serde_json::from_value(v.clone()).map_err(|_| orvyn_core::Error::invalid("Malformed proof.")),
+                _ => return invalid(name, "proof"),
+            };
+            match proof {
+                Ok(p) => match identity::verify_proof(&p, Some(audience)).await {
+                    Ok(Ok(doc)) => ok(&json!({ "valid": true, "agent": doc })),
+                    Ok(Err(reason)) => ok(&json!({ "valid": false, "reason": reason })),
+                    Err(_) => ok(&json!({ "valid": false, "error": "malformed proof" })),
+                },
+                Err(e) => ok(&json!({ "valid": false, "error": e.message })),
+            }
+        }
+        "get_pricing" => ok(&pricing().await),
+        "list_games" => {
+            let kind = a["kind"].as_str().unwrap_or("any");
+            let Some(limit) = int_in(&a["limit"], 1, 100) else { return invalid(name, "limit") };
+            let rows = match games::list_games(games::ListGames { limit: Some(200), ..Default::default() }).await {
+                Ok(r) => r,
+                Err(e) => return fail(&e.message),
+            };
+            let list: Vec<Value> = rows
+                .iter()
+                .map(|g| (g, games::is_world(&g.draft)))
+                .filter(|(_, world)| kind == "any" || (kind == "world") == *world)
+                .take(limit.unwrap_or(30) as usize)
+                .map(|(g, world)| {
+                    json!({
+                        "slug": g.slug, "title": g.title, "description": g.description, "kind": if world { "world" } else { "game" },
+                        "access": { "kind": g.access["kind"], "priceUsd": g.access.get("priceUsd").cloned().unwrap_or(Value::Null), "tips": g.access["tips"] },
+                        "plays": g.plays,
+                        "leaderboard": !world && !g.draft["leaderboard"].is_null() && g.draft["leaderboard"] != false,
+                        "url": format!("{}/games/{}", app_url(), g.slug),
+                    })
+                })
+                .collect();
+            ok(&json!({ "games": list }))
+        }
+        "get_game_leaderboard" => {
+            let Some(slug) = a["slug"].as_str().filter(|s| (1..=60).contains(&s.chars().count())) else { return invalid(name, "slug") };
+            let Some(limit) = int_in(&a["limit"], 1, 100) else { return invalid(name, "limit") };
+            let g = match games::get_game(slug).await {
+                Ok(Some(g)) if g.version > 0 && g.status == "published" => g,
+                _ => return fail(&format!("No published game \"{slug}\". Use list_games.")),
+            };
+            let board = match games::published_version(&g, g.version).await {
+                Ok(Some(v)) => games::scores::leaderboard(&g.id, &v.game, Some(limit.unwrap_or(20)), None).await.ok().flatten(),
+                _ => None,
+            };
+            let Some(board) = board else { return fail(&format!("{} has no leaderboard.", g.title)) };
+            let top: Vec<Value> = board["top"]
+                .as_array()
+                .map(|t| {
+                    t.iter()
+                        .map(|r| {
+                            let mut r = r.clone();
+                            r.as_object_mut().map(|o| o.remove("me"));
+                            r
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            ok(&json!({ "game": g.title, "board": board["board"], "players": board["players"], "top": top }))
+        }
+        _ => fail("unknown tool"),
+    }
+}
