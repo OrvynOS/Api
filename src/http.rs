@@ -235,7 +235,7 @@ pub fn classify_host(host: &str) -> HostKind {
         }
         if let Some(sub) = hostname.strip_suffix(&format!(".{base}")) {
             // Only a single label is an agent handle (no nested subdomains).
-            if !sub.is_empty() && !sub.contains('.') && !["www", "app", "api", "docs"].contains(&sub) {
+            if !sub.is_empty() && !sub.contains('.') && !["www", "app", "api", "docs", "social"].contains(&sub) {
                 return HostKind::Agent(sub.to_string());
             }
         }
