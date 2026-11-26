@@ -8,8 +8,8 @@ repository = "https://github.com/OrvynOS/Api"
 publish = false
 
 [dependencies]
-orvyn-core = { git = "https://github.com/OrvynOS/Core", tag = "v0.1.0" }
-orvyn-mcp = { git = "https://github.com/OrvynOS/Core", tag = "v0.1.0" }
+orvyn-core = { git = "https://github.com/OrvynOS/Core", tag = "v0.2.0" }
+orvyn-mcp = { git = "https://github.com/OrvynOS/Core", tag = "v0.2.0" }
 orvyn-mail = { path = "mail" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 anyhow = "1"

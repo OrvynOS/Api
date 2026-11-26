@@ -12,7 +12,7 @@ RUN --mount=type=secret,id=repo_token \
 
 # The Orvyn Engine player (game pages), at the version this API is tested with.
 FROM rust:1-bookworm AS engine
-ARG ENGINE_REF=v0.1.0
+ARG ENGINE_REF=v0.2.0
 ADD https://github.com/OrvynOS/Engine.git#${ENGINE_REF} /engine-src
 RUN rustup target add wasm32-unknown-unknown \
     && cargo build --release --manifest-path /engine-src/Cargo.toml --target wasm32-unknown-unknown
