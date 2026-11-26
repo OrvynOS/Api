@@ -4,7 +4,6 @@
 //!   and stored for the agent; unknown addresses get 422 (the sender bounces); a wrong secret 401;
 //! - outbound: the agent's queued mail is claimed, composed and delivered through OUTBOUND_RELAY
 //!   (a stand-in SMTP server here) and its delivery reported, all in process.
-#[path = "../../core/tests/support/mod.rs"]
 mod support;
 
 use std::sync::{Arc, Mutex};
