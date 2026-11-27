@@ -175,15 +175,20 @@ fn core_error(e: orvyn_core::Error) -> Response {
 
 /// The caller: an Orvyn API key (`Authorization: Bearer orv_sk_…`) or a signed-in session.
 async fn gateway_account(headers: &HeaderMap) -> Result<String, Response> {
+    gateway_caller(headers).await.map(|(a, _)| a)
+}
+
+/// The caller and what its key is for ("vyn": Vyn's built-in key, which has a monthly allowance).
+async fn gateway_caller(headers: &HeaderMap) -> Result<(String, Option<String>), Response> {
     let b = bearer(headers);
     if credits::is_orvyn_key(&b) {
-        return match credits::account_for_key(&b).await {
+        return match credits::key_owner(&b).await {
             Ok(Some(a)) => Ok(a),
             Ok(None) => Err(openai_error("That Orvyn API key isn't valid (revoked or mistyped).", 401)),
             Err(e) => Err(core_error(e)),
         };
     }
-    current_account(headers).ok_or_else(|| openai_error("Send an Orvyn API key: Authorization: Bearer orv_sk_… (create one at app.orvyn.cash/credits).", 401))
+    current_account(headers).map(|a| (a, None)).ok_or_else(|| openai_error("Send an Orvyn API key: Authorization: Bearer orv_sk_… (create one at app.orvyn.cash/credits).", 401))
 }
 
 async fn v1_models(headers: HeaderMap) -> Response {
@@ -197,7 +202,7 @@ async fn v1_models(headers: HeaderMap) -> Response {
 }
 
 async fn v1_completions(headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
-    let account = match gateway_account(&headers).await {
+    let (account, purpose) = match gateway_caller(&headers).await {
         Ok(a) => a,
         Err(r) => return r,
     };
@@ -205,7 +210,14 @@ async fn v1_completions(headers: HeaderMap, Query(q): Query<HashMap<String, Stri
         return openai_error("Too many requests this minute.", 429);
     }
     let Ok(body) = serde_json::from_slice::<Value>(&body) else { return openai_error("The body must be JSON.", 400) };
-    let source = if q.get("source").map(String::as_str) == Some("agent") || header_str(&headers, "x-orvyn-source") == Some("agent") { "agent" } else { "api" };
+    // The source comes from the key itself for Vyn (never from what the caller says).
+    let source = if purpose.as_deref() == Some("vyn") {
+        "vyn"
+    } else if q.get("source").map(String::as_str) == Some("agent") || header_str(&headers, "x-orvyn-source") == Some("agent") {
+        "agent"
+    } else {
+        "api"
+    };
     if body["stream"].as_bool() != Some(true) {
         return match inference::complete(&account, source, body, None).await {
             Ok((Some(v), _)) => with_headers(json(&v), OAUTH_CORS),
