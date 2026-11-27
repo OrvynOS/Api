@@ -5834,7 +5834,7 @@ dependencies = [
 [[package]]
 name = "orvyn-core"
 version = "0.1.0"
-source = "git+https://github.com/OrvynOS/Core?tag=v0.3.0#6cdac36bd3cbf4bb7098f76672d2357b7edea8ef"
+source = "git+https://github.com/OrvynOS/Core?tag=v0.4.0#ae4c1df4749717a2151ec4ce81fda8b33b3ec89b"
 dependencies = [
  "aes-gcm",
  "alloy",
@@ -5907,7 +5907,7 @@ dependencies = [
 [[package]]
 name = "orvyn-mcp"
 version = "0.1.0"
-source = "git+https://github.com/OrvynOS/Core?tag=v0.3.0#6cdac36bd3cbf4bb7098f76672d2357b7edea8ef"
+source = "git+https://github.com/OrvynOS/Core?tag=v0.4.0#ae4c1df4749717a2151ec4ce81fda8b33b3ec89b"
 dependencies = [
  "alloy",
  "anyhow",

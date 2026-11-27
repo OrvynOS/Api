@@ -1,5 +1,6 @@
 //! Binance MCP connections: the OAuth client metadata document, Binance's redirect back, and an
-//! agent owner's connect / status / disconnect (Vyn's are under /api/vyn/binance).
+//! agent owner's connect / status / disconnect (Vyn's are under /api/vyn/binance); and signing an
+//! agent in to its owner's Binance Agentic Wallet.
 
 use std::collections::HashMap;
 
@@ -9,7 +10,7 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use orvyn_core::binance;
+use orvyn_core::{agentic_wallet, binance};
 use orvyn_core::error::Kind;
 use serde_json::json;
 
@@ -20,6 +21,7 @@ pub fn routes() -> Router {
         .route("/api/binance/client.json", get(client_document))
         .route("/api/binance/callback", get(callback))
         .route("/api/agents/{id}/binance", get(agent_status).post(agent_connect).delete(agent_disconnect))
+        .route("/api/agents/{id}/binance-wallet", get(wallet_status).post(wallet_connect).delete(wallet_disconnect))
 }
 
 /// The client metadata document Binance reads (its URL is Orvyn's client_id).
@@ -76,4 +78,35 @@ async fn agent_disconnect(headers: HeaderMap, Path(id): Path<String>) -> Reply {
         return err("only the agent's owner can disconnect Binance", 403);
     }
     ok(&json!({ "disconnected": binance::disconnect(&account, Some(&agent.id)).await? }))
+}
+
+/// The agent's Binance Agentic Wallet: signed in, waiting for the owner (Binance's link and pairing
+/// code), or not.
+async fn wallet_status(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = load_agent(&id).await?.ok_or_else(|| error("agent not found", 404))?;
+    let account = require_account(&headers, "sign in first")?;
+    if account != agent.owner_account_id {
+        return err("only the agent's owner can see its Binance Agentic Wallet", 403);
+    }
+    ok(&agentic_wallet::view(&agent.id).await?)
+}
+
+async fn wallet_connect(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = load_agent(&id).await?.ok_or_else(|| error("agent not found", 404))?;
+    let account = require_account(&headers, "sign in first")?;
+    match agentic_wallet::start_connect(&account, &agent).await {
+        Ok(v) => ok(&v),
+        Err(e) if matches!(e.kind, Kind::Invalid | Kind::Forbidden | Kind::Precondition | Kind::Unavailable) => err(e.message.clone(), e.status()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn wallet_disconnect(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = load_agent(&id).await?.ok_or_else(|| error("agent not found", 404))?;
+    let account = require_account(&headers, "sign in first")?;
+    match agentic_wallet::disconnect(&account, &agent).await {
+        Ok(d) => ok(&json!({ "disconnected": d })),
+        Err(e) if e.kind == Kind::Forbidden => err(e.message.clone(), 403),
+        Err(e) => Err(e.into()),
+    }
 }

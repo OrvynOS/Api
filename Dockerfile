@@ -23,11 +23,21 @@ COPY --from=engine /engine-src/player/src ./src
 RUN npx --yes esbuild@0.28.2 src/player.ts --bundle --format=esm --platform=browser --target=es2022 --outfile=dist/player.js
 COPY --from=engine /engine-src/target/wasm32-unknown-unknown/release/orvyn_engine.wasm ./dist/orvyn_engine.wasm
 
+# Binance's Agentic Wallet CLI (baw), for agents signed in to their owner's wallet. Installed without its OS-keychain module
+# (--ignore-scripts, and the module removed) so each agent's session stays in its own file (see
+# orvyn-core's src/agentic_wallet.rs).
+FROM node:24-bookworm-slim AS baw
+RUN npm install --prefix /opt/baw --ignore-scripts --omit=dev --no-audit --no-fund @binance/agentic-wallet@1.12.0 \
+    && rm -rf /opt/baw/node_modules/@github/keytar
+
 # Run: docker run --env-file .env -p 3100:3100 orvyn-api   (migrations: ... orvyn-api orvyn-api migrate)
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/orvyn-api /usr/local/bin/orvyn-api
 COPY --from=player /engine/dist /opt/orvyn-engine
+COPY --from=baw /usr/local/bin/node /usr/local/bin/node
+COPY --from=baw /opt/baw /opt/baw
+ENV BAW_BIN=/opt/baw/node_modules/@binance/agentic-wallet/dist/index.js
 RUN useradd --create-home orvyn
 USER orvyn
 ENV PORT=3100 ORVYN_ENGINE_DIR=/opt/orvyn-engine
