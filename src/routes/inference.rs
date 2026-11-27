@@ -22,6 +22,7 @@ use crate::routes::agents::async_stream;
 pub fn routes() -> Router {
     Router::new()
         .route("/api/inference/models", get(models))
+        .route("/api/inference/default", get(default_get).put(default_put))
         .route("/api/credits", get(credits_get))
         .route("/api/credits/deposits", post(deposit))
         .route("/api/credits/deposit-call", post(deposit_call))
@@ -36,6 +37,7 @@ pub fn routes() -> Router {
         .route("/api/v1/messages", post(v1_messages).options(pre))
         .route("/api/v1/messages/count_tokens", post(v1_count_tokens).options(pre))
         .route("/api/v1/credits", get(v1_credits).options(pre))
+        .route("/api/v1/default-model", get(v1_default_get).put(v1_default_put).options(pre))
         // Vyness: after `vyness login` (device sign-in, scope "inference"), a key for this computer.
         .route("/api/vyness/key", post(vyness_key).options(pre))
 }
@@ -387,6 +389,45 @@ async fn vyness_key(headers: HeaderMap, body: Bytes) -> Response {
     let device = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["device"].as_str().map(String::from)).unwrap_or_default();
     match credits::create_vyness_key(&account, &device).await {
         Ok(key) => with_headers(json(&json!({ "key": key, "account": account, "baseUrl": orvyn_core::inference::gateway_base() })), OAUTH_CORS),
+        Err(e) => core_error(e),
+    }
+}
+
+// ---------- Default model ----------
+
+/// The signed-in person's default model (Chat starts new chats with it; requests without a model use it).
+async fn default_get(headers: HeaderMap) -> Reply {
+    let account = require_account(&headers, SIGN_IN)?;
+    ok(&json!({ "model": inference::default_model(&account).await?, "orvynDefault": inference::DEFAULT_MODEL }))
+}
+
+/// Body: { "model": "<id>" }, or { "model": null } for Orvyn AI's default.
+async fn default_put(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = require_account(&headers, SIGN_IN)?;
+    let b = body_value(&body);
+    ok(&json!({ "model": inference::set_default_model(&account, b["model"].as_str()).await?, "orvynDefault": inference::DEFAULT_MODEL }))
+}
+
+/// The same with an Orvyn API key (`vyness model`).
+async fn v1_default_get(headers: HeaderMap) -> Response {
+    let account = match gateway_account(&headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match inference::default_model(&account).await {
+        Ok(m) => with_headers(json(&json!({ "model": m, "orvynDefault": inference::DEFAULT_MODEL })), OAUTH_CORS),
+        Err(e) => core_error(e),
+    }
+}
+
+async fn v1_default_put(headers: HeaderMap, body: Bytes) -> Response {
+    let account = match gateway_account(&headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let model = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["model"].as_str().map(String::from));
+    match inference::set_default_model(&account, model.as_deref()).await {
+        Ok(m) => with_headers(json(&json!({ "model": m, "orvynDefault": inference::DEFAULT_MODEL })), OAUTH_CORS),
         Err(e) => core_error(e),
     }
 }
