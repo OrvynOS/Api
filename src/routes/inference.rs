@@ -32,6 +32,12 @@ pub fn routes() -> Router {
         .route("/api/chat/turn", post(turn))
         .route("/api/v1/models", get(v1_models).options(pre))
         .route("/api/v1/chat/completions", post(v1_completions).options(pre))
+        // Anthropic-style requests (Claude Code: ANTHROPIC_BASE_URL=<api>/api).
+        .route("/api/v1/messages", post(v1_messages).options(pre))
+        .route("/api/v1/messages/count_tokens", post(v1_count_tokens).options(pre))
+        .route("/api/v1/credits", get(v1_credits).options(pre))
+        // Vyness: after `vyness login` (device sign-in, scope "inference"), a key for this computer.
+        .route("/api/vyness/key", post(vyness_key).options(pre))
 }
 
 const SIGN_IN: &str = "Sign in to Orvyn first.";
@@ -180,7 +186,10 @@ async fn gateway_account(headers: &HeaderMap) -> Result<String, Response> {
 
 /// The caller and what its key is for ("vyn": Vyn's built-in key, which has a monthly allowance).
 async fn gateway_caller(headers: &HeaderMap) -> Result<(String, Option<String>), Response> {
-    let b = bearer(headers);
+    let mut b = bearer(headers);
+    if b.is_empty() {
+        b = header_str(headers, "x-api-key").unwrap_or("").to_string();
+    }
     if credits::is_orvyn_key(&b) {
         return match credits::key_owner(&b).await {
             Ok(Some(a)) => Ok(a),
@@ -211,8 +220,8 @@ async fn v1_completions(headers: HeaderMap, Query(q): Query<HashMap<String, Stri
     }
     let Ok(body) = serde_json::from_slice::<Value>(&body) else { return openai_error("The body must be JSON.", 400) };
     // The source comes from the key itself for Vyn (never from what the caller says).
-    let source = if purpose.as_deref() == Some("vyn") {
-        "vyn"
+    let source = if matches!(purpose.as_deref(), Some("vyn") | Some("vyness")) {
+        source_of(purpose.as_deref())
     } else if q.get("source").map(String::as_str) == Some("agent") || header_str(&headers, "x-orvyn-source") == Some("agent") {
         "agent"
     } else {
@@ -252,5 +261,132 @@ async fn v1_completions(headers: HeaderMap, Query(q): Query<HashMap<String, Stri
     match first_rx.await {
         Ok(Some(error_response)) => error_response,
         _ => stream_response(stream, true),
+    }
+}
+
+// ---------- Anthropic-style requests ----------
+
+/// An error as Anthropic clients expect it.
+fn anthropic_error(message: &str, status: u16) -> Response {
+    let kind = match status {
+        400 | 422 => "invalid_request_error",
+        401 => "authentication_error",
+        402 => "billing_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        429 => "rate_limit_error",
+        529 => "overloaded_error",
+        _ => "api_error",
+    };
+    with_headers(json_status(&json!({ "type": "error", "error": { "type": kind, "message": message } }), status), OAUTH_CORS)
+}
+
+fn anthropic_core_error(e: orvyn_core::Error) -> Response {
+    let status = e.status();
+    if status >= 500 && e.kind == orvyn_core::error::Kind::Internal {
+        eprintln!("[messages] {}", e.message);
+        return anthropic_error("Something went wrong. Try again.", 500);
+    }
+    anthropic_error(&e.message, status)
+}
+
+/// What the key is for, as the source on the bill (never from what the caller says).
+fn source_of(purpose: Option<&str>) -> &'static str {
+    match purpose {
+        Some("vyn") => "vyn",
+        Some("vyness") => "vyness",
+        _ => "api",
+    }
+}
+
+async fn v1_messages(headers: HeaderMap, body: Bytes) -> Response {
+    let (account, purpose) = match gateway_caller(&headers).await {
+        Ok(a) => a,
+        Err(_) => return anthropic_error("Send an Orvyn API key (sign in with vyness login, or create one at app.orvyn.cash/credits).", 401),
+    };
+    if rate_limited(&format!("v1-messages:{account}"), 240) {
+        return anthropic_error("Too many requests this minute.", 429);
+    }
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else { return anthropic_error("The body must be JSON.", 400) };
+    let source = source_of(purpose.as_deref());
+    let beta = header_str(&headers, "anthropic-beta").map(String::from);
+    if body["stream"].as_bool() != Some(true) {
+        return match inference::messages(&account, source, body, beta.as_deref(), None).await {
+            Ok((Some(v), _)) => with_headers(json(&v), OAUTH_CORS),
+            Ok((None, _)) => anthropic_error("No reply.", 502),
+            Err(e) => anthropic_core_error(e),
+        };
+    }
+    // Streaming: check the request up front so errors come back as a status, not mid-stream.
+    let (first_tx, first_rx) = tokio::sync::oneshot::channel::<Option<Response>>();
+    let stream = async_stream(move |push| async move {
+        let push = Arc::new(push);
+        let p2 = push.clone();
+        let started = Arc::new(std::sync::Mutex::new(Some(first_tx)));
+        let s2 = started.clone();
+        let on_event = move |kind: &str, ev: &Value| {
+            if let Some(tx) = s2.lock().unwrap().take() {
+                let _ = tx.send(None);
+            }
+            p2(format!("event: {kind}
+data: {ev}
+
+"));
+        };
+        if let Err(e) = inference::messages(&account, source, body, beta.as_deref(), Some(&on_event)).await {
+            if let Some(tx) = started.lock().unwrap().take() {
+                let _ = tx.send(Some(anthropic_core_error(e)));
+                return;
+            }
+            push(format!("event: error
+data: {}
+
+", json!({ "type": "error", "error": { "type": "api_error", "message": e.message } })));
+        }
+    });
+    match first_rx.await {
+        Ok(Some(error_response)) => error_response,
+        _ => stream_response(stream, true),
+    }
+}
+
+/// Claude Code asks how long a prompt is: an estimate (about 3 characters a token).
+async fn v1_count_tokens(headers: HeaderMap, body: Bytes) -> Response {
+    if gateway_caller(&headers).await.is_err() {
+        return anthropic_error("Send an Orvyn API key.", 401);
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return anthropic_error("The body must be JSON.", 400) };
+    let chars: usize = ["messages", "system", "tools"].iter().map(|k| serde_json::to_string(&v[*k]).map(|s| s.len()).unwrap_or(0)).sum();
+    with_headers(json(&json!({ "input_tokens": (chars as f64 / 3.0).ceil() as u64 })), OAUTH_CORS)
+}
+
+/// The balance behind an Orvyn API key (`vyness credits`).
+async fn v1_credits(headers: HeaderMap) -> Response {
+    let account = match gateway_account(&headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match credits::balance(&account).await {
+        Ok(b) => with_headers(json(&json!({ "usd": credits::usd(b), "topUp": "https://app.orvyn.cash/credits" })), OAUTH_CORS),
+        Err(e) => core_error(e),
+    }
+}
+
+/// Vyness signed in with Orvyn (an access token with the "inference" scope): issue the Orvyn AI key
+/// its coding agents use on this computer. Body: { "device": "<computer name>" }.
+async fn vyness_key(headers: HeaderMap, body: Bytes) -> Response {
+    let token = bearer(&headers);
+    let subject = match orvyn_core::oauth::authenticate_access(&token, "inference").await {
+        Ok((s, _)) => s,
+        Err(e) => return openai_error(&e.message, e.status),
+    };
+    let Some(account) = subject.strip_prefix("user:").map(String::from) else { return openai_error("Vyness signs in as a person, not an agent.", 403) };
+    if rate_limited(&format!("vyness-key:{account}"), 10) {
+        return openai_error("Too many sign-ins this minute.", 429);
+    }
+    let device = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["device"].as_str().map(String::from)).unwrap_or_default();
+    match credits::create_vyness_key(&account, &device).await {
+        Ok(key) => with_headers(json(&json!({ "key": key, "account": account, "baseUrl": orvyn_core::inference::gateway_base() })), OAUTH_CORS),
+        Err(e) => core_error(e),
     }
 }
