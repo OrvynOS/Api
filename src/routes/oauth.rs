@@ -21,6 +21,7 @@ pub fn routes() -> Router {
     Router::new()
         .route("/api/oauth/authorize", get(authorize_get).post(authorize_post))
         .route("/api/oauth/clients", get(clients).post(register))
+        .route("/api/oauth/clients/{id}", axum::routing::patch(update_client).delete(delete_client))
         .route("/api/oauth/clients/{id}/secret", post(rotate))
         .route("/api/oauth/connections", get(connections).delete(disconnect))
         .route("/api/oauth/device", get(device_get).post(device_post))
@@ -126,9 +127,9 @@ async fn register(headers: HeaderMap, body: Bytes) -> Reply {
     if !b["redirectUris"].as_array().is_some_and(|u| (1..=10).contains(&u.len()) && u.iter().all(|x| x.as_str().is_some_and(|s| s.len() <= 500))) {
         problems.push("give 1-10 redirect URIs");
     }
-    let allowed = ["openid", "profile", "email", "wallet", "agent", "offline_access"];
-    if !b["scopes"].is_null() && !b["scopes"].as_array().is_some_and(|s| s.len() <= 6 && s.iter().all(|x| x.as_str().is_some_and(|v| allowed.contains(&v)))) {
-        problems.push("scopes must be among openid, profile, email, wallet, agent, offline_access");
+    let allowed = ["openid", "profile", "email", "wallet", "agent", "offline_access", "social"];
+    if !b["scopes"].is_null() && !b["scopes"].as_array().is_some_and(|s| s.len() <= allowed.len() && s.iter().all(|x| x.as_str().is_some_and(|v| allowed.contains(&v)))) {
+        problems.push("scopes must be among openid, profile, email, wallet, agent, offline_access, social");
     }
     for (k, max) in [("homepage", 300), ("logoUrl", 500)] {
         if !b[k].is_null() && !b[k].as_str().is_some_and(|s| is_url(s, max)) {
@@ -145,6 +146,20 @@ async fn register(headers: HeaderMap, body: Bytes) -> Reply {
 }
 
 /// Rotate a confidential app's secret (the old one stops working at once).
+/// Change one of your apps: name, redirect URIs, scopes, homepage, logo.
+async fn update_client(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let account = require_account(&headers, "sign in first")?;
+    let u: oauth::ClientUpdate = serde_json::from_slice(&body).map_err(|_| error("invalid JSON body", 400))?;
+    ok(&json!({ "client": oauth::update_client(&account, &id, &u).await.map_err(page_error)? }))
+}
+
+/// Delete one of your apps: everyone signed in to it is signed out.
+async fn delete_client(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let account = require_account(&headers, "sign in first")?;
+    oauth::delete_client(&account, &id).await.map_err(page_error)?;
+    ok(&json!({ "deleted": true }))
+}
+
 async fn rotate(headers: HeaderMap, Path(id): Path<String>) -> Reply {
     let account = require_account(&headers, "sign in first")?;
     ok(&json!({ "secret": oauth::rotate_secret(&account, &id).await.map_err(page_error)? }))
