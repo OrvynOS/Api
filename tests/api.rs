@@ -115,6 +115,15 @@ async fn routes_sessions_and_agents() {
     let bearer = format!("Bearer {token}");
     let (s, v) = send("GET", LOCAL, "/api/me/agents", &[("authorization", &bearer)], None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    let mine = v["agents"].as_array().map(Vec::len).unwrap_or(0);
+    // Vyn desktop's profile: who you are, balances (unreachable here: null), Social and agent counts.
+    let (s, v) = send("GET", LOCAL, "/api/vyn/account", &[("authorization", &bearer)], None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["me"]["accountId"], "0xowner", "{v}");
+    assert!(v["me"]["balances"].is_object() && v["social"]["member"] == false, "{v}");
+    assert_eq!(v["agents"]["total"], json!(mine), "{v}");
+    let (s, _) = send("GET", LOCAL, "/api/vyn/account", &[], None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
     // Someone else can't change the agent.
     let other = format!("orvyn_session={}", orvyn_core::auth::create_session("0xsomeone"));
     let (s, _) = send("PATCH", LOCAL, "/api/agents/a1", &[("cookie", &other)], Some(json!({ "description": "mine now" }))).await;

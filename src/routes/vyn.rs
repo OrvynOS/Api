@@ -33,6 +33,7 @@ pub fn routes() -> Router {
         .route("/api/vyn/telegram/webhook", post(telegram_webhook))
         .route("/api/vyn/binance", get(binance_get).post(binance_connect).delete(binance_disconnect).options(pre))
         .route("/api/vyn/companion", get(companion_get).post(companion_connect).delete(companion_disconnect).options(pre))
+        .route("/api/vyn/account", get(account).options(pre))
         .route("/api/vyn/agents", get(agents).options(pre))
         .route("/api/vyn/agents/{id}", get(agent).options(pre))
         .route("/api/vyn/agents/{id}/chat", post(agent_chat).options(pre))
@@ -402,6 +403,35 @@ async fn companion_disconnect(headers: HeaderMap) -> Reply {
 }
 
 /// The person's Orvyn agents, for Vyn desktop's sidebar.
+/// The person's profile for Vyn desktop: who they are, balances, credits, Social and their agents.
+async fn account(headers: HeaderMap) -> Reply {
+    with_vyn(&headers, |a| async move {
+        use orvyn_core::evm::{self, BSC};
+        let subject = format!("user:{a}");
+        let (user, bnb, usdt, usdc, credits, social, rows) = tokio::join!(
+            orvyn_core::accounts::get_user(&a),
+            evm::bnb_balance(&a),
+            evm::erc20_balance(BSC.usdt, &a),
+            evm::erc20_balance(BSC.usdc, &a),
+            orvyn_core::credits::summary(&a),
+            orvyn_core::social::status(&subject),
+            sqlx::query_as::<_, Agent>("select * from agents where lower(owner_account_id) = $1").bind(a.to_lowercase()).fetch_all(db()),
+        );
+        let mut me = serde_json::to_value(orvyn_core::accounts::user_view(user?.as_ref(), &a)).unwrap_or(Value::Null);
+        let amount = |r: &orvyn_core::Result<alloy::primitives::U256>| r.as_ref().ok().map(|x| evm::to_bnb(*x));
+        me["balances"] = json!({ "bnb": amount(&bnb), "usdt": amount(&usdt), "usdc": amount(&usdc) });
+        let rows: Vec<Agent> = rows.map_err(orvyn_core::Error::from)?.into_iter().filter(|x| !x.companion).collect();
+        let live = rows.iter().filter(|x| orvyn_core::public::public_status(x) == "live").count();
+        Ok(json!({
+            "me": me,
+            "credits": credits.ok().map(|c| serde_json::to_value(c).unwrap_or(Value::Null)).and_then(|c| c.get("usd").cloned()),
+            "social": social.ok(),
+            "agents": { "total": rows.len(), "live": live },
+        }))
+    })
+    .await
+}
+
 async fn agents(headers: HeaderMap) -> Reply {
     with_vyn(&headers, |a| async move {
         let rows: Vec<Agent> = sqlx::query_as("select * from agents where lower(owner_account_id) = $1").bind(a.to_lowercase()).fetch_all(db()).await?;
