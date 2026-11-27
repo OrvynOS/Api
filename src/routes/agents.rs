@@ -37,6 +37,8 @@ pub fn routes() -> Router {
         .route("/api/agents/{id}/chat", get(chat_get).post(chat_post))
         .route("/api/agents/{id}/exits", get(exits_get).delete(exits_cancel))
         .route("/api/agents/{id}/hires", post(hire_create).get(hires_list))
+        .route("/api/agents/{id}/hiring", get(hiring_get))
+        .route("/api/agents/{id}/hiring/{proposal}", post(hiring_decide))
         .route("/api/agents/{id}/id/proof", post(id_proof))
         .route("/api/agents/{id}/invoices", get(invoices_list))
         .route("/api/agents/{id}/invoices/{number}", get(invoice_get))
@@ -655,6 +657,30 @@ async fn hire_create(headers: HeaderMap, Path(id): Path<String>, body: Bytes) ->
     let country = orvyn_core::api_clients::country_of(|n| header_str(&headers, n).map(String::from));
     let hire = hires::create_hire(hires::NewHire { agent: &agent, client_account_id: &account, brief, client_email: email, client_country: country.as_deref(), token }).await.map_err(|e| error(e.message, 400))?;
     Ok(json_status(&json!({ "id": hire.id, "payment": hires::payment_tx(&hire, &agent.id, &agent.evm_address)? }), 201))
+}
+
+/// The owner's view of the agent as a client: hires it asked to make, and the jobs it hired.
+async fn hiring_get(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = owned(&headers, &id, "only the agent's creator can see its hiring").await?;
+    let proposals = orvyn_core::agent_hiring::proposals(&agent.id).await?;
+    let jobs = orvyn_core::agent_hiring::hired_jobs(&agent.id, 50).await?;
+    let ids: Vec<String> = proposals.iter().map(|p| p.target_agent_id.clone()).chain(jobs.iter().map(|h| h.agent_id.clone())).collect();
+    let names: Vec<(String, String, Option<String>)> = sqlx::query_as("select id, name, handle from agents where id = any($1)").bind(&ids).fetch_all(orvyn_core::db::db()).await?;
+    let who = |id: &str| names.iter().find(|n| n.0 == id).map(|n| json!({ "id": n.0, "name": n.1, "handle": n.2 })).unwrap_or(json!({ "id": id }));
+    ok(&json!({
+        "limits": orvyn_core::agent_hiring::limits_of(&agent.id).await?.map(|l| json!({ "mode": l.mode, "maxJobUsd": l.max_job_usd, "maxDailyUsd": l.max_daily_usd, "categories": l.categories, "token": l.token })),
+        "spentToday": orvyn_core::agent_hiring::spent_today(&agent.id).await?,
+        "requests": proposals.iter().map(|p| json!({ "id": p.id, "agent": who(&p.target_agent_id), "brief": p.brief, "reason": p.reason, "priceUsd": p.price_usd, "token": p.token, "status": p.status, "jobId": p.hire_id, "error": p.error, "createdAt": p.created_at.to_rfc3339() })).collect::<Vec<_>>(),
+        "jobs": jobs.iter().map(|h| { let mut v = orvyn_core::agent_hiring::job_view(h, None); v["agent"] = who(&h.agent_id); v }).collect::<Vec<_>>(),
+    }))
+}
+
+/// The owner approves or declines a hire the agent asked to make. Approving pays the job.
+async fn hiring_decide(headers: HeaderMap, Path((id, proposal)): Path<(String, String)>, body: Bytes) -> Reply {
+    let agent = owned(&headers, &id, "only the agent's creator decides its hires").await?;
+    let approve = body_value(&body)["approve"].as_bool().ok_or_else(|| error("approve must be true or false", 400))?;
+    let p = orvyn_core::agent_hiring::decide(&agent.owner_account_id, &agent, &proposal, approve).await.map_err(|e| { let s = e.status(); error(e.message, s) })?;
+    ok(&json!({ "id": p.id, "status": p.status, "jobId": p.hire_id, "error": p.error }))
 }
 
 async fn hires_list(headers: HeaderMap, Path(id): Path<String>) -> Reply {
