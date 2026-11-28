@@ -120,6 +120,11 @@ async fn external_environment(headers: HeaderMap, body: Bytes) -> Reply {
 /// Validate an API key and list the chat models it can use. Signed-in creators only.
 async fn ai_models(headers: HeaderMap, body: Bytes) -> Reply {
     let account = require_account(&headers, "sign in first")?;
+    ai_models_as(account, body).await
+}
+
+/// Verify an AI provider key for `account` and list the models it can use.
+pub(crate) async fn ai_models_as(account: String, body: Bytes) -> Reply {
     let b = body_value(&body);
     let provider = b["provider"].as_str().unwrap_or("");
     if !orvyn_core::ai::providers::is_provider_id(provider) {

@@ -114,6 +114,11 @@ fn check_ai(c: &mut Check, key_required: bool) {
 
 async fn create(headers: HeaderMap, body: Bytes) -> Reply {
     let owner = require_account(&headers, "sign in with your wallet first")?;
+    create_as(owner, body).await
+}
+
+/// Create an agent owned by `owner` (a web or mobile session, or Vyn desktop's sign-in).
+pub(crate) async fn create_as(owner: String, body: Bytes) -> Reply {
     let raw = body_value(&body);
     let Some(mut c) = Check::new(&raw) else { return err("expected a JSON object", 400) };
     c.string("name", true, true, 1, 32);

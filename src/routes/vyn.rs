@@ -34,7 +34,12 @@ pub fn routes() -> Router {
         .route("/api/vyn/binance", get(binance_get).post(binance_connect).delete(binance_disconnect).options(pre))
         .route("/api/vyn/companion", get(companion_get).post(companion_connect).delete(companion_disconnect).options(pre))
         .route("/api/vyn/account", get(account).options(pre))
-        .route("/api/vyn/agents", get(agents).options(pre))
+        .route("/api/vyn/agents", get(agents).post(agent_create).options(pre))
+        // Creating an agent from Vyn desktop: the signed-in calls the create flow needs.
+        .route("/api/vyn/ai/models", post(ai_models).options(pre))
+        .route("/api/vyn/inference/keys", post(inference_key).options(pre))
+        .route("/api/vyn/inference/default", get(inference_default).options(pre))
+        .route("/api/vyn/credits", get(credits).options(pre))
         .route("/api/vyn/agents/{id}", get(agent).options(pre))
         .route("/api/vyn/agents/{id}/chat", post(agent_chat).options(pre))
 }
@@ -511,4 +516,43 @@ async fn binance_connect(headers: HeaderMap, body: Bytes) -> Reply {
 
 async fn binance_disconnect(headers: HeaderMap) -> Reply {
     with_vyn(&headers, |a| async move { Ok(json!({ "disconnected": orvyn_core::binance::disconnect(&a, None).await? })) }).await
+}
+
+// ---------- Creating an agent (Vyn desktop) ----------
+
+async fn agent_create(headers: HeaderMap, body: Bytes) -> Reply {
+    match vyn_account(&headers).await {
+        Ok(a) => with_headers_reply(crate::routes::agents::create_as(a, body).await),
+        Err(e) => Ok(vyn_error(e)),
+    }
+}
+
+async fn ai_models(headers: HeaderMap, body: Bytes) -> Reply {
+    match vyn_account(&headers).await {
+        Ok(a) => with_headers_reply(crate::routes::platform::ai_models_as(a, body).await),
+        Err(e) => Ok(vyn_error(e)),
+    }
+}
+
+/// An Orvyn AI key for a new agent, paid from the person's Orvyn credits.
+async fn inference_key(headers: HeaderMap, body: Bytes) -> Reply {
+    let name = body_value(&body)["name"].as_str().unwrap_or("").to_string();
+    with_vyn(&headers, |a| async move {
+        let (key, secret) = orvyn_core::credits::create_key(&a, &name).await?;
+        Ok(json!({ "key": orvyn_core::credits::key_view(&key), "secret": secret }))
+    })
+    .await
+}
+
+async fn inference_default(headers: HeaderMap) -> Reply {
+    with_vyn(&headers, |a| async move { Ok(json!({ "model": orvyn_core::inference::default_model(&a).await? })) }).await
+}
+
+async fn credits(headers: HeaderMap) -> Reply {
+    with_vyn(&headers, |a| async move { Ok(json!({ "usd": orvyn_core::credits::usd(orvyn_core::credits::balance(&a).await?) })) }).await
+}
+
+/// Vyn's routes answer with CORS headers like the rest of the Vyn API.
+fn with_headers_reply(r: Reply) -> Reply {
+    r.map(|res| with_headers(res, OAUTH_CORS))
 }
