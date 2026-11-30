@@ -53,6 +53,11 @@ async fn ensure_server() {
             std::thread::spawn(|| {
                 tokio::runtime::Runtime::new().unwrap().block_on(async {
                     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-postgres");
+                    // A half-restored copy (CI caches target/ and prunes it) is neither a database nor
+                    // an empty folder for initdb: start over. Only ever this folder in target/tmp.
+                    if dir.exists() && !dir.join("postgresql.conf").exists() {
+                        std::fs::remove_dir_all(&dir).expect("clear a partial test database");
+                    }
                     let settings = postgresql_embedded::Settings {
                         data_dir: dir,
                         port: PORT,
