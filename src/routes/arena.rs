@@ -15,7 +15,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use orvyn_core::arena::{self, ace, kizuna, rules, stakes, LobbyOptions, SeatConfig};
+use orvyn_core::arena::{self, ace, kizuna, rules, stakes, tcg, LobbyOptions, SeatConfig};
 use serde_json::{json, Value};
 
 use crate::http::*;
@@ -44,6 +44,14 @@ pub fn routes() -> Router {
         .route("/api/arena/kizuna/{id}/act", post(kizuna_act))
         .route("/api/arena/kizuna/decks", get(decks_get).post(deck_save))
         .route("/api/arena/kizuna/decks/{id}", axum::routing::put(deck_update).delete(deck_delete))
+        .route("/api/arena/tcg", get(tcg_home))
+        .route("/api/arena/tcg/bot", post(tcg_bot))
+        .route("/api/arena/tcg/decks", post(tcg_deck_save))
+        .route("/api/arena/tcg/decks/{id}", axum::routing::put(tcg_deck_update).delete(tcg_deck_delete))
+        .route("/api/arena/tcg/missions/{id}/claim", post(tcg_claim))
+        .route("/api/arena/tcg/capsules", post(tcg_capsule))
+        .route("/api/arena/tcg/staking", post(tcg_staking))
+        .route("/api/arena/tcg/matches/{id}", get(tcg_get).post(tcg_act))
         .route("/api/arena/ace/solo", post(solo_start))
         .route("/api/arena/ace/solo/{id}/finish", post(solo_finish))
         .route("/api/arena/ace/times", get(times))
@@ -237,6 +245,72 @@ async fn deck_delete(headers: HeaderMap, Path(id): Path<String>) -> Reply {
     ok(&json!({ "ok": true }))
 }
 
+// ---------- Orvyn TCG ----------
+
+async fn tcg_home(headers: HeaderMap) -> Reply {
+    ok(&tcg::home(&signed_in(&headers)?).await?)
+}
+
+async fn tcg_bot(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = signed_in(&headers)?;
+    if rate_limited(&format!("arena-bot:{account}"), 30) {
+        return err("Slow down a little.", 429);
+    }
+    let b = body_value(&body);
+    Ok(json_status(&tcg::bot_match(&account, b["deckId"].as_str(), b["level"].as_str().unwrap_or("normal")).await?, 201))
+}
+
+async fn tcg_get(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    ok(&tcg::view(&id, player_account(&headers).as_deref()).await?)
+}
+
+async fn tcg_act(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let account = signed_in(&headers)?;
+    if rate_limited(&format!("tcg-act:{account}"), 240) {
+        return err("Slow down a little.", 429);
+    }
+    let action: rules::tcg::Action = parse_body(&body, "Send an action.")?;
+    ok(&tcg::act(&id, &account, &action).await?)
+}
+
+fn tcg_deck(body: &[u8]) -> (String, Vec<String>) {
+    let b = body_value(body);
+    (b["name"].as_str().unwrap_or("").to_string(), serde_json::from_value(b["cards"].clone()).unwrap_or_default())
+}
+
+async fn tcg_deck_save(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = signed_in(&headers)?;
+    let (name, cards) = tcg_deck(&body);
+    Ok(json_status(&tcg::save_deck(&account, None, &name, &cards).await?, 201))
+}
+
+async fn tcg_deck_update(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let account = signed_in(&headers)?;
+    let (name, cards) = tcg_deck(&body);
+    ok(&tcg::save_deck(&account, Some(&id), &name, &cards).await?)
+}
+
+async fn tcg_deck_delete(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    tcg::delete_deck(&signed_in(&headers)?, &id).await?;
+    ok(&json!({ "ok": true }))
+}
+
+async fn tcg_claim(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    ok(&tcg::claim(&signed_in(&headers)?, &id).await?)
+}
+
+/// Calls for the player's own wallet to stake or unstake ORVYN.
+async fn tcg_staking(headers: HeaderMap, body: Bytes) -> Reply {
+    signed_in(&headers)?;
+    let b = body_value(&body);
+    ok(&tcg::staking_calls(b["action"].as_str().unwrap_or(""), b["amount"].as_u64().unwrap_or(0))?)
+}
+
+async fn tcg_capsule(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = signed_in(&headers)?;
+    ok(&tcg::open_capsule(&account, body_value(&body)["key"].as_str().unwrap_or("")).await?)
+}
+
 // ---------- Ace ----------
 
 async fn solo_start(headers: HeaderMap, body: Bytes) -> Reply {
@@ -416,7 +490,7 @@ async fn handoff_create(headers: HeaderMap) -> Reply {
 }
 
 async fn handoff_open(headers: HeaderMap, Query(q): Q) -> Response {
-    let next = q.get("next").map(String::as_str).filter(|n| matches!(*n, "/games/ace" | "/games/kizuna")).unwrap_or("/games");
+    let next = q.get("next").map(String::as_str).filter(|n| matches!(*n, "/games/ace" | "/games/kizuna" | "/games/tcg")).unwrap_or("/games");
     let found = header_str(&headers, HANDOFF_HEADER).and_then(|c| HANDOFFS.lock().unwrap().remove(c)).filter(|h| h.1.elapsed() < Duration::from_secs(60));
     let r = empty(302, &[("location", next), ("cache-control", "no-store")]);
     match found {

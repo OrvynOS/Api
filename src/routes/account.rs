@@ -7,7 +7,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use orvyn_core::auth::{self, SignInPayload, SIGN_IN_CHAIN_ID, SIGN_IN_STATEMENT};
 use orvyn_core::db::db;
-use orvyn_core::evm::{self, BSC};
+use orvyn_core::evm;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -20,6 +20,7 @@ pub fn routes() -> Router {
         .route("/api/auth/mobile/token", post(mobile_token))
         .route("/api/auth/privy", post(privy))
         .route("/api/me", get(me))
+        .route("/api/money/send", post(money_send))
         .route("/api/devices", post(device_add).delete(device_remove))
         .route("/api/health", get(health))
         .route("/api/index", get(index))
@@ -118,16 +119,23 @@ async fn privy(headers: HeaderMap, body: Bytes) -> Reply {
     }
 }
 
-/// Signed in: who you are, your wallet and its balances on BNB Chain (BNB, USDT, USDC).
+/// Signed in: who you are, your wallet, and its money on BNB Chain, Ethereum and Base.
 async fn me(headers: HeaderMap) -> Reply {
     let account = require_account(&headers, "Not signed in.")?;
-    let (user, bnb, usdt, usdc) = tokio::join!(orvyn_core::accounts::get_user(&account), evm::bnb_balance(&account), evm::erc20_balance(BSC.usdt, &account), evm::erc20_balance(BSC.usdc, &account));
+    let (user, balances) = tokio::join!(orvyn_core::accounts::get_user(&account), orvyn_core::money::balances(&account));
     let user = user?;
     let mut v = serde_json::to_value(orvyn_core::accounts::user_view(user.as_ref(), &account)).unwrap();
-    let amount = |r: &orvyn_core::Result<alloy::primitives::U256>| r.as_ref().ok().map(|x| evm::to_bnb(*x));
-    v["balances"] = json!({ "bnb": amount(&bnb), "usdt": amount(&usdt), "usdc": amount(&usdc) });
-    v["funded"] = json!(bnb.as_ref().is_ok_and(|b| !b.is_zero()));
+    v["funded"] = json!(balances["bnb"].as_f64().is_some_and(|b| b > 0.0));
+    v["balances"] = balances;
     ok(&v)
+}
+
+/// The call that sends money from the person's own wallet, for that wallet to check and send.
+async fn money_send(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    let b = body_value(&body);
+    let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
+    ok(&orvyn_core::money::send_call(&s("chain"), &s("symbol"), &s("amount"), &account, &s("to"))?)
 }
 
 #[derive(Deserialize)]

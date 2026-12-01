@@ -68,14 +68,18 @@ async fn deposit(headers: HeaderMap, body: Bytes) -> Reply {
     }
     let b = body_value(&body);
     let hash = b["txHash"].as_str().unwrap_or("").trim().to_string();
-    let entry = credits::record_deposit(&account, &hash).await?;
+    let entry = credits::record_deposit(&account, &hash, b["chain"].as_str().unwrap_or("bsc")).await?;
     let balance = credits::balance(&account).await?;
     ok(&json!({ "entry": credits::entry_view(&entry), "usd": credits::usd(balance) }))
 }
 
 async fn deposit_call(headers: HeaderMap, body: Bytes) -> Reply {
-    require_account(&headers, SIGN_IN)?;
+    let account = require_account(&headers, SIGN_IN)?;
     let b = body_value(&body);
+    // With a chain: any coin taken there. Without one: BNB Chain, as before.
+    if let Some(chain) = b["chain"].as_str() {
+        return ok(&credits::deposit_call_on(&account, chain, b["token"].as_str().unwrap_or(""), b["amount"].as_str().unwrap_or("")).await?);
+    }
     let call = credits::deposit_call(b["token"].as_str().unwrap_or(""), b["amount"].as_f64().unwrap_or(0.0))?;
     ok(&json!({ "call": call }))
 }
