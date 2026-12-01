@@ -78,20 +78,25 @@ async fn info() -> Reply {
 
 async fn me_get(headers: HeaderMap) -> Reply {
     let account = signed_in(&headers)?;
-    let p = arena::player(&account).await?;
+    let mut p = arena::player(&account).await?;
+    // without their Agent ID they can only finish the game they're in
+    if p.as_ref().is_some_and(|p| !p.legacy && !p.agent_id) && !arena::playing(&account).await? {
+        p = None;
+    }
     let ratings = arena::ratings(&account).await?;
     ok(&json!({
         "player": p.as_ref().map(arena::player_view),
-        "suggestion": if p.is_none() { arena::suggested_handle(&account).await? } else { None },
         "ratings": ratings.iter().map(|r| json!({ "game": r.game, "rating": r.rating, "rank": arena::rank(r.rating), "wins": r.wins, "losses": r.losses, "draws": r.draws })).collect::<Vec<_>>(),
         "account": account,
+        // the Agent ID linked to them, which is their Orvyn ID
+        "agentId": orvyn_core::agentid::link_of(&account).await?.map(|c| c.label),
     }))
 }
 
 async fn me_put(headers: HeaderMap, body: Bytes) -> Reply {
     let account = signed_in(&headers)?;
     let b = body_value(&body);
-    let p = arena::save_player(&account, arena::PlayerUpdate { handle: b["handle"].as_str(), character: b["character"].as_str(), car: b["car"].as_str(), paint: b["paint"].as_str() }).await?;
+    let p = arena::save_player(&account, arena::PlayerUpdate { character: b["character"].as_str(), car: b["car"].as_str(), paint: b["paint"].as_str() }).await?;
     ok(&json!({ "player": arena::player_view(&p) }))
 }
 

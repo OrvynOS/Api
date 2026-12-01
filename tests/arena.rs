@@ -37,7 +37,7 @@ async fn call(method: &str, path: &str, account: Option<&str>, body: Option<Valu
 
 #[tokio::test]
 async fn arena_end_to_end() {
-    support::test_env(&[]);
+    support::test_env(&[("BSC_RPC_URL", &support::zero_rpc())]);
     let pool = support::shared_db().await;
 
     // The catalog: the garage, the tracks, the cast and the cards.
@@ -50,21 +50,22 @@ async fn arena_end_to_end() {
     assert_eq!(cat["stakes"]["enabled"], false);
     assert_eq!(cat["stakes"]["feeBps"], 500);
 
-    // Orvyn ID: claim, conflicts, rules.
+    // Orvyn ID: it's the linked Agent ID.
     let (s, v) = call("GET", "/api/arena/me", Some(A), None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(v["player"].is_null());
     let (s, _) = call("POST", "/api/arena/kizuna/bot", Some(A), Some(json!({ "leader": "akane" }))).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "no Orvyn ID yet");
-    let (s, v) = call("PUT", "/api/arena/me", Some(A), Some(json!({ "handle": "Comet_Fan", "character": "akane" }))).await;
+    let (s, _) = call("PUT", "/api/arena/me", Some(A), Some(json!({ "character": "akane" }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "no Agent ID linked");
+    for (who, name) in [(A, "comet-fan"), (B, "rival")] {
+        sqlx::query("insert into agent_id_links (label, holder, wallet) values ($1, 'user:' || $2, $2)").bind(name).bind(who).execute(orvyn_core::db::db()).await.unwrap();
+    }
+    let (s, v) = call("PUT", "/api/arena/me", Some(A), Some(json!({ "character": "akane" }))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["player"]["handle"], "comet_fan");
+    assert_eq!(v["player"]["handle"], "comet-fan");
     assert_eq!(v["player"]["car"], "kestrel-s", "the character's own car by default");
-    let (s, _) = call("PUT", "/api/arena/me", Some(B), Some(json!({ "handle": "comet_fan" }))).await;
-    assert_eq!(s, StatusCode::CONFLICT);
-    let (s, _) = call("PUT", "/api/arena/me", Some(B), Some(json!({ "handle": "orvyn_team" }))).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-    let (s, _) = call("PUT", "/api/arena/me", Some(B), Some(json!({ "handle": "rival", "character": "gouki", "paint": "#0b0d10" }))).await;
+    let (s, _) = call("PUT", "/api/arena/me", Some(B), Some(json!({ "character": "gouki", "paint": "#0b0d10" }))).await;
     assert_eq!(s, StatusCode::OK);
 
     // Kizuna against a bot: a real game, then a concession.
@@ -125,7 +126,7 @@ async fn arena_end_to_end() {
     assert_eq!(m["status"], "done");
     assert_eq!(m["winner"], A);
     let (_, board) = call("GET", "/api/arena/leaderboard?game=kizuna", None, None).await;
-    assert!(board["players"].as_array().unwrap().iter().any(|p| p["handle"] == "comet_fan"));
+    assert!(board["players"].as_array().unwrap().iter().any(|p| p["handle"] == "comet-fan"));
 
     // Ace solo: the server picks the grid; the finish is replayed.
     let (s, v) = call("POST", "/api/arena/ace/solo", Some(A), Some(json!({ "track": "neon-harbor", "car": "halcyon-e", "bots": 3, "level": "easy" }))).await;
@@ -146,14 +147,14 @@ async fn arena_end_to_end() {
     assert_eq!(v["result"]["you"]["finished"], json!(run.finished), "the server's replay is the race the player drove");
     assert_eq!(v["result"]["you"]["place"], 1, "a perfect driver beats easy bots");
     let (_, t) = call("GET", "/api/arena/ace/times?track=neon-harbor", None, None).await;
-    assert_eq!(t["times"][0]["handle"], "comet_fan");
+    assert_eq!(t["times"][0]["handle"], "comet-fan");
 
     // Stakes are off until the contract is configured.
     let (s, v) = call("POST", "/api/arena/lobbies", Some(A), Some(json!({ "game": "kizuna", "stakeUsd": 5, "seat": { "leader": "akane" } }))).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
 
     // Profiles are public.
-    let (s, p) = call("GET", "/api/arena/players/comet_fan", None, None).await;
+    let (s, p) = call("GET", "/api/arena/players/comet-fan", None, None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(p["recent"].as_array().unwrap().len() >= 3);
     assert!(!p.to_string().contains(A), "a profile doesn't show the wallet");

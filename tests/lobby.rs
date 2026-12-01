@@ -20,11 +20,12 @@ async fn call(method: &str, path: &str, who: &str, body: Value) -> (StatusCode, 
 
 #[tokio::test]
 async fn seats_are_never_lost() {
-    support::test_env(&[]);
+    support::test_env(&[("BSC_RPC_URL", &support::zero_rpc())]);
     support::shared_db().await;
     let people: Vec<String> = (1..=6).map(|i| format!("0x{:040x}", 0xf00 + i)).collect();
     for (i, p) in people.iter().enumerate() {
-        assert_eq!(call("PUT", "/me", p, json!({ "handle": format!("racer{i}") })).await.0, StatusCode::OK);
+        sqlx::query("insert into agent_id_links (label, holder, wallet) values ($1, 'user:' || $2, $2)").bind(format!("racer{i}")).bind(p).execute(orvyn_core::db::db()).await.unwrap();
+        assert_eq!(call("PUT", "/me", p, json!({})).await.0, StatusCode::OK);
     }
     // five people reach for two seats
     let (_, l) = call("POST", "/lobbies", &people[5], json!({ "game": "ace", "seats": 3 })).await;

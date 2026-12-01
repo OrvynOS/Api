@@ -56,13 +56,14 @@ fn mission(h: &Value, id: &str) -> Value {
 
 #[tokio::test]
 async fn tcg_end_to_end() {
-    support::test_env(&[]);
+    support::test_env(&[("BSC_RPC_URL", &support::zero_rpc())]);
     let pool = support::shared_db().await;
 
     assert_eq!(call("GET", "/tcg", None, Value::Null).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(call("GET", "/tcg", Some(A), Value::Null).await.0, StatusCode::FORBIDDEN, "no Orvyn ID yet");
     for (who, h) in [(A, "ann"), (B, "ben")] {
-        assert_eq!(call("PUT", "/me", Some(who), json!({ "handle": h })).await.0, StatusCode::OK);
+        sqlx::query("insert into agent_id_links (label, holder, wallet) values ($1, 'user:' || $2, $2)").bind(h).bind(who).execute(orvyn_core::db::db()).await.unwrap();
+        assert_eq!(call("PUT", "/me", Some(who), json!({})).await.0, StatusCode::OK);
     }
     let (h, again) = tokio::join!(home(A), home(A));
     assert_eq!((h["core"].as_i64(), h["cards"].as_object().unwrap().len()), (Some(99), 10));

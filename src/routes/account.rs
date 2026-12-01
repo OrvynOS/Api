@@ -5,6 +5,7 @@ use axum::body::Bytes;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::Router;
+use orvyn_core::agentid;
 use orvyn_core::auth::{self, SignInPayload, SIGN_IN_CHAIN_ID, SIGN_IN_STATEMENT};
 use orvyn_core::db::db;
 use orvyn_core::evm;
@@ -21,6 +22,8 @@ pub fn routes() -> Router {
         .route("/api/auth/privy", post(privy))
         .route("/api/me", get(me))
         .route("/api/money/send", post(money_send))
+        .route("/api/agent-id", get(agent_id).put(agent_id_link).delete(agent_id_unlink))
+        .route("/api/agent-id/start", post(agent_id_start))
         .route("/api/devices", post(device_add).delete(device_remove))
         .route("/api/health", get(health))
         .route("/api/index", get(index))
@@ -128,6 +131,40 @@ async fn me(headers: HeaderMap) -> Reply {
     v["funded"] = json!(balances["bnb"].as_f64().is_some_and(|b| b > 0.0));
     v["balances"] = balances;
     ok(&v)
+}
+
+fn link_view(c: Option<agentid::Link>) -> serde_json::Value {
+    json!({ "agentId": c.map(|c| json!({ "name": format!("{}.ai", c.label), "wallet": c.wallet })) })
+}
+
+/// The Agent ID linked to the signed-in person's account.
+async fn agent_id(headers: HeaderMap) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    ok(&link_view(agentid::link_of(&account).await?))
+}
+
+async fn agent_id_start(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    if rate_limited(&format!("agent-id:{account}"), 20) {
+        return err("Too many tries. Wait a minute.", 429);
+    }
+    ok(&agentid::link_start(&account, body_value(&body)["name"].as_str().unwrap_or("")).await?)
+}
+
+async fn agent_id_link(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    if rate_limited(&format!("agent-id:{account}"), 20) {
+        return err("Too many tries. Wait a minute.", 429);
+    }
+    let b = body_value(&body);
+    let proof = b["message"].as_str().zip(b["signature"].as_str());
+    ok(&link_view(Some(agentid::link_person(&account, b["name"].as_str().unwrap_or(""), proof).await?)))
+}
+
+async fn agent_id_unlink(headers: HeaderMap) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    agentid::unlink_person(&account).await?;
+    ok(&link_view(None))
 }
 
 /// The call that sends money from the person's own wallet, for that wallet to check and send.

@@ -26,7 +26,7 @@ pub fn routes() -> Router {
     Router::new()
         .route("/api/agents", get(list).post(create))
         .route("/api/agents/{id}", get(detail).patch(update))
-        .route("/api/agents/{id}/agent-id", get(agent_id_get).post(agent_id_claim))
+        .route("/api/agents/{id}/agent-id", get(agent_id_get).post(agent_id_claim).delete(agent_id_unlink))
         .route("/api/agents/{id}/billing", post(billing_sync))
         .route("/api/agents/{id}/billing/binance-pay", post(binance_pay))
         .route("/api/agents/{id}/billing/pay", get(billing_pay))
@@ -318,7 +318,15 @@ async fn agent_id_get(Path(id): Path<String>) -> Reply {
     }))
 }
 
-/// Owner-only: claim a Binance Agent ID for the agent (held on chain by its wallet or the creator's).
+/// Owner-only: unlink the agent's Agent ID, so it can be linked to someone else. The agent keeps its
+/// handle and mailbox.
+async fn agent_id_unlink(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = owned(&headers, &id, "only the agent's creator can unlink its Agent ID").await?;
+    orvyn_core::agentid::unlink(&format!("agent:{}", agent.id)).await?;
+    ok(&json!({ "agent": owner_agent(&agent_or_404(&id).await?) }))
+}
+
+/// Owner-only: link a Binance Agent ID to the agent (held on chain by its wallet or the creator's).
 async fn agent_id_claim(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
     let agent = owned(&headers, &id, "only the agent's creator can claim its Agent ID").await?;
     let name = body_value(&body)["name"].as_str().map(str::trim).filter(|n| (1..=70).contains(&n.chars().count())).map(String::from);

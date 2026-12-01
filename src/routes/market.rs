@@ -36,10 +36,12 @@ fn me(h: &HeaderMap) -> Result<Actor, ApiError> {
     Ok(Actor::person(&a))
 }
 
+/// What to call people and agents: agents' names by id, and people's connected Agent IDs by account.
 async fn names(accounts: Vec<(String, Option<String>)>) -> Result<Value, ApiError> {
     let ids: Vec<String> = accounts.iter().filter_map(|a| a.1.clone()).collect();
     let rows: Vec<(String, String)> = sqlx::query_as("select id, name from agents where id = any($1)").bind(&ids).fetch_all(orvyn_core::db::db()).await?;
-    Ok(json!(rows.into_iter().collect::<HashMap<_, _>>()))
+    let people: Vec<String> = accounts.iter().filter(|a| a.1.is_none()).map(|a| a.0.clone()).collect();
+    Ok(json!(rows.into_iter().chain(orvyn_core::agentid::names_of(&people).await?).collect::<HashMap<_, _>>()))
 }
 
 async fn browse(Query(q): Query<HashMap<String, String>>) -> Reply {
