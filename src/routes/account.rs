@@ -8,6 +8,7 @@ use axum::Router;
 use orvyn_core::{agent_id_signin, agentid};
 use orvyn_core::auth::{self, SignInPayload, SIGN_IN_CHAIN_ID, SIGN_IN_STATEMENT};
 use orvyn_core::db::db;
+use orvyn_core::earn;
 use orvyn_core::evm;
 use serde::Deserialize;
 use serde_json::json;
@@ -22,6 +23,10 @@ pub fn routes() -> Router {
         .route("/api/auth/privy", post(privy))
         .route("/api/me", get(me))
         .route("/api/money/send", post(money_send))
+        .route("/api/earn", get(earn))
+        .route("/api/earn/terms", post(earn_terms))
+        .route("/api/earn/deposit", post(earn_deposit))
+        .route("/api/earn/withdraw", post(earn_withdraw))
         .route("/api/agent-id", get(agent_id).put(agent_id_link).delete(agent_id_unlink))
         .route("/api/agent-id/start", post(agent_id_start))
         .route("/api/agent-id/signin", get(signin_view).post(signin_start).delete(signin_cancel))
@@ -135,7 +140,7 @@ async fn me(headers: HeaderMap) -> Reply {
 }
 
 fn link_view(c: Option<agentid::Link>) -> serde_json::Value {
-    json!({ "agentId": c.map(|c| json!({ "name": format!("{}.ai", c.label), "wallet": c.wallet })) })
+    json!({ "agentId": c.map(|c| json!({ "name": agentid::full_name(&c.label), "wallet": c.wallet })) })
 }
 
 /// The Agent ID linked to the signed-in person's account.
@@ -192,6 +197,32 @@ async fn money_send(headers: HeaderMap, body: Bytes) -> Reply {
     let b = body_value(&body);
     let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
     ok(&orvyn_core::money::send_call(&s("chain"), &s("symbol"), &s("amount"), &account, &s("to"))?)
+}
+
+/// Orvyn Earn: the vaults, and what the person has in them if they're signed in.
+async fn earn(headers: HeaderMap) -> Reply {
+    ok(&earn::overview(current_account(&headers).as_deref()).await?)
+}
+
+async fn earn_terms(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    earn::accept_terms(&account, body_value(&body)["version"].as_i64().unwrap_or(0)).await?;
+    ok(&json!({ "accepted": true }))
+}
+
+/// The unsigned calls for a deposit from the person's own wallet.
+async fn earn_deposit(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    let b = body_value(&body);
+    ok(&earn::deposit(&account, b["vault"].as_str().unwrap_or(""), b["amount"].as_str().unwrap_or("")).await?)
+}
+
+/// The unsigned call for a withdrawal to the person's own wallet: `amount`, or `all: true`.
+async fn earn_withdraw(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    let b = body_value(&body);
+    let all = b["all"] == true;
+    ok(&earn::withdraw(&account, b["vault"].as_str().unwrap_or(""), if all { None } else { Some(b["amount"].as_str().unwrap_or("")) }).await?)
 }
 
 #[derive(Deserialize)]
