@@ -42,6 +42,8 @@ pub fn routes() -> Router {
         .route("/api/vyn/credits", get(credits).options(pre))
         .route("/api/vyn/agents/{id}", get(agent).options(pre))
         .route("/api/vyn/agents/{id}/chat", post(agent_chat).options(pre))
+        .route("/api/vyn/agents/{id}/telegram", get(agent_telegram).post(agent_telegram_connect).patch(agent_telegram_mode).delete(agent_telegram_disconnect).options(pre))
+        .route("/api/vyn/agents/{id}/telegram/link", post(agent_telegram_link).options(pre))
 }
 
 type Q = Query<HashMap<String, String>>;
@@ -551,4 +553,51 @@ async fn credits(headers: HeaderMap) -> Reply {
 /// Vyn's routes answer with CORS headers like the rest of the Vyn API.
 fn with_headers_reply(r: Reply) -> Reply {
     r.map(|res| with_headers(res, OAUTH_CORS))
+}
+
+// ---------- An agent's Telegram bot (Vyn desktop; the app uses /api/agents/{id}/telegram) ----------
+
+async fn agent_telegram(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    with_vyn(&headers, |a| async move {
+        let agent = own_agent(&a, &id).await?;
+        Ok(orvyn_core::agent_telegram::view(orvyn_core::agent_telegram::bot_of(&agent.id).await?.as_ref()))
+    })
+    .await
+}
+
+async fn agent_telegram_connect(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let b = body_value(&body);
+    with_vyn(&headers, |a| async move {
+        let agent = own_agent(&a, &id).await?;
+        if rate_limited(&format!("telegram-connect:{}", agent.id), 6) {
+            return Err(VynErr::Core(orvyn_core::Error::rate_limited("Too many tries. Wait a minute.")));
+        }
+        Ok(orvyn_core::agent_telegram::connect(&agent, b["token"].as_str().unwrap_or(""), b["mode"].as_str().unwrap_or("owner")).await?)
+    })
+    .await
+}
+
+async fn agent_telegram_mode(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let b = body_value(&body);
+    with_vyn(&headers, |a| async move {
+        let agent = own_agent(&a, &id).await?;
+        Ok(orvyn_core::agent_telegram::set_mode(&agent, b["mode"].as_str().unwrap_or("")).await?)
+    })
+    .await
+}
+
+async fn agent_telegram_disconnect(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    with_vyn(&headers, |a| async move {
+        let agent = own_agent(&a, &id).await?;
+        Ok(json!({ "ok": orvyn_core::agent_telegram::disconnect(&agent).await? }))
+    })
+    .await
+}
+
+async fn agent_telegram_link(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    with_vyn(&headers, |a| async move {
+        let agent = own_agent(&a, &id).await?;
+        Ok(orvyn_core::agent_telegram::owner_link(&agent).await?)
+    })
+    .await
 }

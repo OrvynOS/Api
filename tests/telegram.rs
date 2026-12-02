@@ -157,6 +157,16 @@ async fn an_agent_on_its_owners_telegram_bot() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(!rec.0.lock().unwrap()[n..].iter().any(|(m, _)| m == "sendMessage"));
 
+    // ---------- the same through Vyn (the desktop app) ----------
+    assert_eq!(call("GET", "/api/vyn/agents/a1/telegram", Some("0x2222222222222222222222222222222222222222"), &[], None).await.0, 404, "only its owner");
+    let (s, v) = call("GET", "/api/vyn/agents/a1/telegram", Some(OWNER), &[], None).await;
+    assert_eq!((s, v["username"].as_str(), v["mode"].as_str()), (200, Some("atlas_test_bot"), Some("everyone")));
+    assert!(!v.to_string().contains("AAEh"));
+    let (_, v) = call("PATCH", "/api/vyn/agents/a1/telegram", Some(OWNER), &[], Some(json!({ "mode": "owner" }))).await;
+    assert_eq!(v["mode"], "owner");
+    let (_, v) = call("POST", "/api/vyn/agents/a1/telegram/link", Some(OWNER), &[], Some(json!({}))).await;
+    assert!(v["url"].as_str().unwrap().starts_with("https://t.me/atlas_test_bot?start="), "{v}");
+
     // ---------- disconnecting ----------
     assert_eq!(call("DELETE", "/api/agents/a1/telegram", Some(OWNER), &[], None).await, (200, json!({ "ok": true })));
     assert!(rec.0.lock().unwrap().iter().any(|(m, _)| m == "deleteWebhook"));
