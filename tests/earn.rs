@@ -157,7 +157,9 @@ async fn earn() {
 
     // ---------- closed unless it's opened ----------
     let (_, v) = call("GET", "/api/earn", None, Value::Null).await;
-    assert_eq!((v["vaults"].as_array().unwrap().len(), &v["vaults"][0]["open"], &v["vaults"][0]["position"], &v["total"]), (2, &json!(false), &Value::Null, &Value::Null));
+    assert_eq!((v["vaults"].as_array().unwrap().len(), &v["vaults"][0]["open"], &v["vaults"][0]["position"], &v["total"]), (4, &json!(false), &Value::Null, &Value::Null));
+    let chains: Vec<_> = v["vaults"].as_array().unwrap().iter().map(|x| (x["chainKey"].as_str().unwrap().to_string(), x["chainId"].as_u64().unwrap())).collect();
+    assert_eq!(chains, [("base".into(), 8453), ("base".into(), 8453), ("ethereum".into(), 1), ("ethereum".into(), 1)], "two on Base, two on Ethereum");
     assert_eq!((&v["vaults"][0]["rate30d"], &v["vaults"][0]["performanceFee"]), (&Value::Null, &json!(0.1)), "Morpho's rates are unknown, not zero");
     for p in ["deposit", "withdraw", "terms"] {
         assert_eq!(call("POST", &format!("/api/earn/{p}"), None, json!({})).await.0, StatusCode::UNAUTHORIZED);
