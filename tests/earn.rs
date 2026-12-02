@@ -157,14 +157,17 @@ async fn earn() {
 
     // ---------- closed unless it's opened ----------
     let (_, v) = call("GET", "/api/earn", None, Value::Null).await;
-    assert_eq!((v["vaults"].as_array().unwrap().len(), &v["vaults"][0]["open"], &v["vaults"][0]["position"], &v["total"]), (4, &json!(false), &Value::Null, &Value::Null));
+    assert_eq!((v["vaults"].as_array().unwrap().len(), &v["vaults"][0]["open"], &v["vaults"][0]["position"], &v["total"]), (VAULTS.len(), &json!(false), &Value::Null, &Value::Null));
     let chains: Vec<_> = v["vaults"].as_array().unwrap().iter().map(|x| (x["chainKey"].as_str().unwrap().to_string(), x["chainId"].as_u64().unwrap())).collect();
-    assert_eq!(chains, [("base".into(), 8453), ("base".into(), 8453), ("ethereum".into(), 1), ("ethereum".into(), 1)], "two on Base, two on Ethereum");
+    assert_eq!(chains.len(), 12);
+    assert!(chains.iter().all(|(k, id)| (k == "base" && *id == 8453) || (k == "ethereum" && *id == 1)), "{chains:?}");
+    let assets: Vec<_> = v["vaults"].as_array().unwrap().iter().map(|x| x["asset"].as_str().unwrap().to_string()).collect();
+    assert_eq!((assets.iter().filter(|a| *a == "USDC").count(), assets.iter().filter(|a| *a == "ETH").count()), (8, 4), "eight USDC vaults and four ETH");
     assert_eq!((&v["vaults"][0]["rate30d"], &v["vaults"][0]["performanceFee"]), (&Value::Null, &json!(0.1)), "Morpho's rates are unknown, not zero");
     for p in ["deposit", "withdraw", "terms"] {
         assert_eq!(call("POST", &format!("/api/earn/{p}"), None, json!({})).await.0, StatusCode::UNAUTHORIZED);
     }
-    call("POST", "/api/earn/terms", Some(ME), json!({ "version": 1 })).await;
+    call("POST", "/api/earn/terms", Some(ME), json!({ "version": orvyn_core::earn::TERMS_VERSION })).await;
     says(&deposit(0, "10").await, 503, "isn't open for deposits");
     env("ORVYN_EARN_DEPOSITS", VAULTS[0].id);
     says(&deposit(1, "10").await, 503, "isn't open for deposits");
@@ -174,7 +177,7 @@ async fn earn() {
     says(&deposit(0, "10").await, 412, "risks");
     assert_eq!(call("POST", "/api/earn/terms", Some(ME), json!({ "version": 99 })).await.0, StatusCode::CONFLICT);
     says(&deposit(0, "10").await, 412, "risks");
-    call("POST", "/api/earn/terms", Some(ME), json!({ "version": 1 })).await;
+    call("POST", "/api/earn/terms", Some(ME), json!({ "version": orvyn_core::earn::TERMS_VERSION })).await;
 
     // ---------- amounts, balances and the limit ----------
     for (amount, why) in [("0", "more than zero"), ("0.99", "smallest"), ("-1", "Enter an amount"), ("1e3", "Enter an amount"), ("", "Enter an amount"), ("1.0000001", "6 decimal"), ("5000.01", "don't have that much"), ("1000.01", "up to $1000")] {
@@ -228,7 +231,7 @@ async fn earn() {
     env("ORVYN_EARN_LIMIT_USD", "1000");
     let (_, v) = call("GET", "/api/earn", Some(ME), Value::Null).await;
     assert_eq!((&v["vaults"][0]["position"], &v["total"], &v["wallet"]["usdc"]), (&Value::Null, &Value::Null, &Value::Null), "unknown, never zero");
-    call("POST", "/api/earn/terms", Some(ME), json!({ "version": 1 })).await;
+    call("POST", "/api/earn/terms", Some(ME), json!({ "version": orvyn_core::earn::TERMS_VERSION })).await;
     says(&deposit(0, "10").await, 503, "Nothing was sent");
     assert_eq!(withdraw(json!({ "amount": "50" })).await.0, 200, "the wallet checks it instead");
     says(&withdraw(json!({ "all": true })).await, 503, "still in the vault");
