@@ -29,6 +29,7 @@ pub fn routes() -> Router {
         .route("/api/rng/join", post(rng_join).delete(rng_leave))
         .route("/api/rng/sign", post(rng_sign))
         .route("/api/rng/rounds/{round}", get(rng_round))
+        .route("/api/erc8183/{chain}/jobs/{job}/response", get(erc8183_response).options(public_preflight))
         .route("/api/public/{handle}", get(public_profile).options(public_preflight))
         .route("/api/public/{handle}/activity", get(public_activity).options(public_preflight))
         .route("/api/public/{handle}/trades", get(public_trades).options(public_preflight))
@@ -291,6 +292,14 @@ async fn rng_round(Path(round): Path<String>) -> Reply {
         Some(p) => Ok(with_headers(json(&p), &[("cache-control", "public, max-age=31536000, immutable")])),
         None => err(if round > rng::round_of(rng::now_s()) - 1 { "this round isn't finalised yet" } else { "no such round (no agent signed it)" }, 404),
     }
+}
+
+/// An ERC-8183 job's deliverable manifest, as an agent submitted it: public, so the client and the
+/// policy's voters can fetch it and check it against the on-chain hash.
+async fn erc8183_response(Path((chain, job)): Path<(String, String)>) -> Reply {
+    let (Ok(chain), Ok(job)) = (chain.parse::<u64>(), job.parse::<u64>()) else { return err("chain and job must be numbers", 400) };
+    let m = orvyn_core::erc8183::published(chain, job).await?;
+    Ok(with_headers(public_json(&m, 200), &[("cache-control", "public, max-age=300")]))
 }
 
 /// A self-hosted agent joins Orvyn RNG with its own BLS key and a proof of possession.
