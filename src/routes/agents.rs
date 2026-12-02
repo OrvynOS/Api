@@ -49,6 +49,9 @@ pub fn routes() -> Router {
         .route("/api/agents/{id}/mail/settings", get(mail_settings_get).patch(mail_settings_update))
         .route("/api/agents/{id}/mail/{message_id}", get(mail_get).patch(mail_update).delete(mail_delete))
         .route("/api/agents/{id}/offer", get(offer))
+        .route("/api/agents/{id}/telegram", get(telegram_get).post(telegram_connect).patch(telegram_mode).delete(telegram_disconnect))
+        .route("/api/agents/{id}/telegram/link", post(telegram_link))
+        .route("/api/telegram/bots/{id}", post(telegram_webhook))
         .route("/api/agents/{id}/capabilities", get(capabilities_list))
         .route("/api/agents/{id}/capabilities/all", post(capabilities_all))
         .route("/api/agents/{id}/capabilities/{cap_id}", get(capability_get).patch(capability_update))
@@ -1171,4 +1174,55 @@ async fn withdraw_post(headers: HeaderMap, Path(id): Path<String>, body: Bytes) 
             _ => err(e.message, 502),
         },
     }
+}
+
+// ---------- Telegram ----------
+
+const TELEGRAM_MESSAGE: &str = "only the agent's creator can manage its Telegram bot";
+
+async fn telegram_get(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = owned(&headers, &id, TELEGRAM_MESSAGE).await?;
+    ok(&orvyn_core::agent_telegram::view(orvyn_core::agent_telegram::bot_of(&agent.id).await?.as_ref()))
+}
+
+/// `{ "token": "123:AA…", "mode": "owner" | "everyone" }`. The token is never shown again.
+async fn telegram_connect(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let agent = owned(&headers, &id, TELEGRAM_MESSAGE).await?;
+    if rate_limited(&format!("telegram-connect:{}", agent.id), 6) {
+        return err("too many tries; wait a minute", 429);
+    }
+    let b = body_value(&body);
+    let r = orvyn_core::agent_telegram::connect(&agent, b["token"].as_str().unwrap_or(""), b["mode"].as_str().unwrap_or("owner")).await;
+    ok(&r.map_err(|e| if e.kind == Kind::Internal { core(e) } else { error(e.message, if e.kind == Kind::Conflict { 409 } else { 400 }) })?)
+}
+
+async fn telegram_mode(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let agent = owned(&headers, &id, TELEGRAM_MESSAGE).await?;
+    let b = body_value(&body);
+    ok(&orvyn_core::agent_telegram::set_mode(&agent, b["mode"].as_str().unwrap_or("")).await.map_err(|e| error(e.message, 400))?)
+}
+
+async fn telegram_disconnect(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = owned(&headers, &id, TELEGRAM_MESSAGE).await?;
+    ok(&json!({ "ok": orvyn_core::agent_telegram::disconnect(&agent).await? }))
+}
+
+async fn telegram_link(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = owned(&headers, &id, TELEGRAM_MESSAGE).await?;
+    ok(&orvyn_core::agent_telegram::owner_link(&agent).await.map_err(|e| error(e.message, 404))?)
+}
+
+/// Telegram's updates for an agent's bot. Answered at once; the agent replies in the background.
+async fn telegram_webhook(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let Some(bot) = orvyn_core::agent_telegram::bot_of(&id).await? else { return err("not found", 404) };
+    if !orvyn_core::agent_telegram::authorized(&bot, headers.get("x-telegram-bot-api-secret-token").and_then(|h| h.to_str().ok())) {
+        return err("unauthorized", 401);
+    }
+    let update = body_value(&body);
+    tokio::spawn(async move {
+        if let Err(e) = orvyn_core::agent_telegram::handle_update(&id, &update).await {
+            eprintln!("[telegram] {id}: {}", e.message);
+        }
+    });
+    ok(&json!({ "ok": true }))
 }

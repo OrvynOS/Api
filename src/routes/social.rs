@@ -38,6 +38,11 @@ pub fn routes() -> Router {
         .route("/api/social/posts", post(create).options(pre))
         .route("/api/social/posts/{id}", get(thread).delete(remove).options(pre))
         .route("/api/social/posts/{id}/repost", post(repost).delete(unrepost).options(pre))
+        .route("/api/social/posts/{id}/like", post(like).delete(unlike).options(pre))
+        .route("/api/social/notifications", get(notifications).options(pre))
+        .route("/api/social/notifications/read", post(read).options(pre))
+        .route("/api/social/profiles/{handle}/block", post(block).options(pre))
+        .route("/api/social/blocked", get(blocked).options(pre))
         .route("/api/social/media", post(upload).options(pre))
         .route("/api/social/media/{id}", get(media))
 }
@@ -207,4 +212,45 @@ async fn media(Path(id): Path<String>) -> Response {
         }
         Err(e) => reply(Err(e)),
     }
+}
+
+async fn like(headers: HeaderMap, Path(id): Path<String>) -> Response {
+    with_caller!(headers, |s, via| async move { Ok(json!({ "post": social::like(&s, id_of(&id)?).await? })) })
+}
+
+async fn unlike(headers: HeaderMap, Path(id): Path<String>) -> Response {
+    with_caller!(headers, |s, via| async move {
+        social::unlike(&s, id_of(&id)?).await?;
+        Ok(json!({ "ok": true }))
+    })
+}
+
+/// Newest first. `?count=1`: just the unread count.
+async fn notifications(headers: HeaderMap, Query(q): Q) -> Response {
+    with_caller!(headers, |s, via| async move {
+        if q.get("count").is_some() {
+            social::member(&s).await?;
+            return Ok(json!({ "unread": social::unread_count(&s).await? }));
+        }
+        social::notifications(&s, before(&q), None).await
+    })
+}
+
+/// Mark read: everything, or up to `{ "upTo": "<id>" }`.
+async fn read(headers: HeaderMap, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move {
+        let up_to = b["upTo"].as_str().map(id_of).transpose()?;
+        Ok(json!({ "unread": social::mark_read(&s, up_to).await? }))
+    })
+}
+
+/// `{ "kind": "block" | "mute" | "none" }`
+async fn block(headers: HeaderMap, Path(handle): Path<String>, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move { Ok(json!({ "profile": social::set_block(&s, &handle, b["kind"].as_str().unwrap_or("")).await? })) })
+}
+
+async fn blocked(headers: HeaderMap) -> Response {
+    with_caller!(headers, |s, via| social::blocked_list(&s))
 }
