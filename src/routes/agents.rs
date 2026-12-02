@@ -1,22 +1,21 @@
-//! Agents: creating and listing them, an agent's page data and settings, its plugins, knowledge,
+//! Agents: creating and listing them, an agent's page data and settings, its capabilities, knowledge,
 //! mail, billing, card, jobs, exits, withdrawals, launch, identity proofs and holder chat.
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use alloy::primitives::U256;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use orvyn_core::db::{db, Agent, AgentLog, KnowledgeDoc, Trade};
 use orvyn_core::error::Kind;
 use orvyn_core::evm;
 use orvyn_core::views::{owner_agent, public_agent};
-use orvyn_core::{agent_id_signin, billing, bliss, cards, hires, hosting, invoices, mail, tiers, withdraw};
+use orvyn_core::{agent_id_signin, billing, capabilities, cards, hires, hosting, invoices, mail, tiers, withdraw};
 use serde_json::{json, Value};
 
 use crate::check::{check_tax, is_hex_signature, is_url, Check};
@@ -50,9 +49,13 @@ pub fn routes() -> Router {
         .route("/api/agents/{id}/mail/settings", get(mail_settings_get).patch(mail_settings_update))
         .route("/api/agents/{id}/mail/{message_id}", get(mail_get).patch(mail_update).delete(mail_delete))
         .route("/api/agents/{id}/offer", get(offer))
-        .route("/api/agents/{id}/plugins", get(plugins_list).post(plugin_install))
-        .route("/api/agents/{id}/plugins/{plugin_id}", get(plugin_get).patch(plugin_update).delete(plugin_uninstall))
-        .route("/api/agents/{id}/plugins/{plugin_id}/key", put(plugin_key))
+        .route("/api/agents/{id}/capabilities", get(capabilities_list))
+        .route("/api/agents/{id}/capabilities/all", post(capabilities_all))
+        .route("/api/agents/{id}/capabilities/{cap_id}", get(capability_get).patch(capability_update))
+        // For apps from before every agent had every capability: "install" turns one on and
+        // "uninstall" turns it off (keeping its settings and budget).
+        .route("/api/agents/{id}/plugins", get(capabilities_list).post(legacy_install))
+        .route("/api/agents/{id}/plugins/{cap_id}", get(capability_get).patch(capability_update).delete(legacy_uninstall))
         .route("/api/agents/{id}/portfolio", get(portfolio))
         .route("/api/agents/{id}/withdraw", get(withdraw_get).post(withdraw_post))
 }
@@ -143,8 +146,10 @@ pub(crate) async fn create_as(owner: String, body: Bytes) -> Reply {
     c.string("strategy", false, false, 0, 4000);
     c.boolean("autopilotEnabled");
     c.number("autopilotIntervalMin", false, 1.0, 180.0, true);
-    if c.body.get("plugins").and_then(Value::as_array).is_some_and(|p| p.len() > 30) {
-        c.push("plugins: at most 30");
+    for k in ["capabilities", "plugins"] {
+        if c.body.get(k).and_then(Value::as_array).is_some_and(|p| p.len() > 60) {
+            c.push(format!("{k}: at most 60"));
+        }
     }
     c.number("minHoldingTokens", false, 0.0, f64::MAX, false);
     c.number("chatMessagesPerHour", false, 1.0, 500.0, true);
@@ -187,7 +192,7 @@ async fn detail(headers: HeaderMap, Path(id): Path<String>) -> Reply {
     if agent.held_reason.is_some() && !is_owner {
         return err("agent not found", 404);
     }
-    let installed = bliss::installed_plugins(&agent.id, true).await?;
+    let installed = capabilities::agent_capabilities(&agent.id, true).await?;
     let needs_funding = agent.status == "awaiting_funds" || agent.status == "failed" || (agent.status == "live" && agent.token_address.is_none() && agent.launchpad != "none");
     let (funding, balance, token) = tokio::join!(
         async { if needs_funding { orvyn_core::lifecycle::launch_funding(&agent).await.ok() } else { None } },
@@ -197,31 +202,8 @@ async fn detail(headers: HeaderMap, Path(id): Path<String>) -> Reply {
     let trades: Vec<Trade> = sqlx::query_as("select * from trades where agent_id = $1 order by created_at desc limit 25").bind(&agent.id).fetch_all(db()).await?;
     // Withdrawals aren't activity; error entries (balances, provider failures) are owner only.
     let logs: Vec<AgentLog> = sqlx::query_as("select * from agent_logs where agent_id = $1 and kind <> 'withdraw' and ($2 or kind <> 'error') order by created_at desc limit 40").bind(&agent.id).bind(is_owner).fetch_all(db()).await?;
-    let record = if installed.iter().any(|p| p.plugin.meta().id == "track-record") { Some(bliss::plugins::record::track_record(&agent.id, 50).await?) } else { None };
-    let plugins: Vec<Value> = installed
-        .iter()
-        .map(|p| {
-            let third = p.plugin.third_party().is_some();
-            let pending: U256 = p.state["pendingWei"].as_str().and_then(|s| s.parse().ok()).unwrap_or_default();
-            let mut v = json!({
-                "id": p.plugin.meta().id,
-                "name": p.plugin.meta().name,
-                "category": p.plugin.meta().category,
-                "enabled": p.enabled,
-                "config": p.config,
-                "budgetBnb": evm::to_bnb(pending),
-                "feeSharePct": p.plugin.fee_share(&p.config).unwrap_or(0.0),
-            });
-            if third {
-                // Whether the creator's API key is set (the key and its hint stay private).
-                v["apiKeySet"] = json!(p.state["apiKeyEncrypted"].as_str().is_some_and(|s| !s.is_empty()));
-                if is_owner {
-                    v["apiKeyHint"] = p.state["apiKeyHint"].clone();
-                }
-            }
-            v
-        })
-        .collect();
+    let record = if installed.iter().any(|p| p.enabled && p.plugin.meta().id == "track-record") { Some(orvyn_stack::capabilities::record::track_record(&agent.id, 50).await?) } else { None };
+    let caps = capability_views(&installed, is_owner);
     let trades: Vec<Value> = trades
         .iter()
         .map(|t| {
@@ -240,7 +222,9 @@ async fn detail(headers: HeaderMap, Path(id): Path<String>) -> Reply {
         "funding": funding.map(|f| json!({ "required": evm::to_bnb(f.required), "balance": evm::to_bnb(f.balance), "launchCost": evm::to_bnb(f.launch_cost), "requiredWei": f.required.to_string(), "ready": f.ready })),
         "wallet": { "address": agent.evm_address, "balanceBnb": balance.map(evm::to_bnb) },
         "token": token,
-        "plugins": plugins,
+        "capabilities": caps,
+        // The same list, for apps from before it was renamed.
+        "plugins": caps,
         "record": record,
         "trades": trades,
         "logs": logs,
@@ -577,8 +561,8 @@ async fn gate(headers: &HeaderMap, id: &str) -> Result<(Agent, String, orvyn_cor
 async fn chat_get(headers: HeaderMap, Path(id): Path<String>) -> Reply {
     let (agent, account, holder) = gate(&headers, &id).await?;
     let (messages, quota) = if holder.allowed {
-        let history = orvyn_core::agent::chat::chat_history(&agent.id, &account).await?;
-        (history.iter().map(|m| json!({ "role": m.role, "content": m.content, "createdAt": m.created_at.timestamp_millis() })).collect::<Vec<_>>(), Some(orvyn_core::agent::chat::chat_quota(&agent, &account).await?))
+        let history = orvyn_stack::sessions::chat::chat_history(&agent.id, &account).await?;
+        (history.iter().map(|m| json!({ "role": m.role, "content": m.content, "createdAt": m.created_at.timestamp_millis() })).collect::<Vec<_>>(), Some(orvyn_stack::sessions::chat::chat_quota(&agent, &account).await?))
     } else {
         (vec![], None)
     };
@@ -617,7 +601,7 @@ async fn chat_post(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> R
     if IN_FLIGHT.lock().unwrap().contains(&slot) {
         return err("Wait for the current reply to finish.", 429);
     }
-    let quota = orvyn_core::agent::chat::chat_quota(&agent, &account).await?;
+    let quota = orvyn_stack::sessions::chat::chat_quota(&agent, &account).await?;
     if quota.remaining == 0 {
         return err(format!("You've used your {} messages for this hour. Try again later.", quota.limit), 429);
     }
@@ -625,7 +609,7 @@ async fn chat_post(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> R
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let agent = Arc::new(agent);
     tokio::spawn(async move {
-        let _ = orvyn_core::agent::chat::stream_chat(agent, &account, &message, tx).await;
+        let _ = orvyn_stack::sessions::chat::stream_chat(agent, &account, &message, tx).await;
         IN_FLIGHT.lock().unwrap().remove(&slot);
     });
     let stream = async_stream(move |push| async move {
@@ -654,7 +638,7 @@ where
 
 async fn exits_get(headers: HeaderMap, Path(id): Path<String>) -> Reply {
     let agent = owned(&headers, &id, "only the agent's creator can manage exits").await?;
-    let spot = bliss::exits::recent_exits(&agent.id, 50).await?;
+    let spot = orvyn_stack::exits::recent_exits(&agent.id, 50).await?;
     ok(&json!({
         "spot": spot.iter().map(|o| json!({
             "id": o.id, "plugin": o.plugin_id, "market": o.market, "kind": o.kind, "triggerPrice": o.trigger_price, "unit": o.price_unit,
@@ -669,7 +653,7 @@ async fn exits_cancel(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -
     let agent = owned(&headers, &id, "only the agent's creator can manage exits").await?;
     let b = body_value(&body);
     let exit = b["id"].as_i64().filter(|i| *i > 0 && b["venue"] == "spot").ok_or_else(|| error("invalid request", 400))?;
-    bliss::exits::cancel_exit(&agent.id, exit as i32, "owner", None).await.map_err(|e| error(e.message, 400))?;
+    orvyn_stack::exits::cancel_exit(&agent.id, exit as i32, "owner", None).await.map_err(|e| error(e.message, 400))?;
     ok(&json!({ "ok": true }))
 }
 
@@ -808,11 +792,10 @@ async fn knowledge_list(headers: HeaderMap, Path(id): Path<String>) -> Reply {
 }
 
 async fn knowledge_add(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
-    use bliss::plugins::data::{KNOWLEDGE_CHARS_PER_DOC, KNOWLEDGE_DOCS};
+    use orvyn_stack::capabilities::data::{KNOWLEDGE_CHARS_PER_DOC, KNOWLEDGE_DOCS};
     let agent = owned(&headers, &id, KB_MESSAGE).await?;
-    let installed = bliss::installed_plugins(&agent.id, true).await?;
-    if !installed.iter().any(|p| p.plugin.meta().id == "knowledge-base") {
-        return err("Install the Custom Knowledge Base plugin first.", 400);
+    if !capabilities::is_on(&agent.id, "knowledge-base").await? {
+        return err("Turn on Custom Knowledge Base first.", 400);
     }
     let b = body_value(&body);
     let title = b["title"].as_str().map(str::trim).filter(|t| (1..=200).contains(&t.chars().count()));
@@ -893,12 +876,12 @@ async fn mail_list(headers: HeaderMap, Path(id): Path<String>, Query(q): Q) -> R
     let before = q.get("before").and_then(|b| b.parse::<i64>().ok()).filter(|b| *b != 0);
     let messages = mail::list_messages(&agent.id, folder, before, Some(50)).await?;
     let unread = mail::unread_count(&agent.id).await?;
-    let installed = bliss::installed_plugins(&agent.id, true).await?;
+    let answers = capabilities::is_on(&agent.id, "mail").await?;
     let sent = mail::sent_last_24h(&agent.id, None).await?;
     ok(&json!({
         "address": mail::agent_address(agent.handle.as_deref()),
         "enabled": mail_enabled(),
-        "pluginInstalled": installed.iter().any(|p| p.plugin.meta().id == "mail"),
+        "pluginInstalled": answers,
         "unread": unread,
         "sent24h": sent,
         "sendCap": orvyn_core::env::env().orvyn_mail_daily_send_cap,
@@ -1022,74 +1005,107 @@ async fn mail_settings_update(headers: HeaderMap, Path(id): Path<String>, body: 
     ok(&s)
 }
 
-// ---------- Plugins ----------
+// ---------- Capabilities ----------
 
-const PLUGIN_MESSAGE: &str = "only the agent's creator can change plugins";
+const CAPABILITY_MESSAGE: &str = "only the agent's creator can change its capabilities";
 
-/// Installed plugins with their settings and budgets (public: holders can see what an agent runs).
-async fn plugins_list(Path(id): Path<String>) -> Reply {
+/// A capability's settings as everyone may see them: its limits, switches and menu choices. What the
+/// owner writes (instructions, contacts, senders) stays theirs.
+fn public_settings(p: &capabilities::Installed) -> Value {
+    use capabilities::SettingField as F;
+    let shown: Vec<&str> = p.plugin.settings().iter().filter(|f| matches!(f, F::Number { .. } | F::Boolean { .. } | F::Select { .. })).map(|f| f.key()).collect();
+    Value::Object(p.config.iter().filter(|(k, _)| shown.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+/// An agent's capabilities. Its owner sees all of them, others the ones that are on.
+fn capability_views(all: &[capabilities::Installed], is_owner: bool) -> Vec<Value> {
+    all.iter()
+        .filter(|p| is_owner || p.enabled)
+        .map(|p| {
+            let m = p.plugin.meta();
+            let pending = capabilities::treasury::pending_of(&p.state);
+            json!({
+                "id": m.id,
+                "name": m.name,
+                "category": m.category,
+                "summary": m.summary,
+                "start": p.plugin.start(),
+                "enabled": p.enabled,
+                "config": if is_owner { Value::Object(p.config.clone()) } else { public_settings(p) },
+                "budgetBnb": evm::to_bnb(pending),
+                "budgetWei": pending.to_string(),
+                "feeSharePct": p.plugin.fee_share(&p.config).unwrap_or(0.0),
+            })
+        })
+        .collect()
+}
+
+fn refused(e: orvyn_core::Error) -> ApiError {
+    if e.kind == Kind::Internal { core(e) } else { error(e.message, 400) }
+}
+
+/// Public: what the agent has on, so holders can see it. The owner gets everything.
+async fn capabilities_list(headers: HeaderMap, Path(id): Path<String>) -> Reply {
     let agent = agent_or_404(&id).await?;
-    let installed = bliss::installed_plugins(&agent.id, true).await?;
-    ok(&installed.iter().map(|p| json!({ "id": p.plugin.meta().id, "name": p.plugin.meta().name, "category": p.plugin.meta().category, "config": p.config, "budgetWei": p.state["pendingWei"].as_str().unwrap_or("0") })).collect::<Vec<_>>())
+    let is_owner = current_account(&headers).as_deref() == Some(agent.owner_account_id.as_str());
+    if agent.held_reason.is_some() && !is_owner {
+        return err("agent not found", 404);
+    }
+    ok(&capability_views(&capabilities::agent_capabilities(&agent.id, true).await?, is_owner))
 }
 
-async fn plugin_install(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
-    let agent = owned(&headers, &id, "only the agent's creator can install plugins").await?;
-    let b = body_value(&body);
-    let Some(plugin_id) = b["pluginId"].as_str() else { return err("pluginId is required", 400) };
-    let config = if b["config"].is_object() { b["config"].clone() } else { json!({}) };
-    bliss::install_plugin(&agent, plugin_id, &config).await.map_err(|e| if e.kind == Kind::Internal { core(e) } else { error(e.message, 400) })?;
-    Ok(json_status(&json!({ "ok": true }), 201))
+/// Owner-only: turn on everything that only acts in Copilot, with its saved or default limits.
+async fn capabilities_all(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = owned(&headers, &id, CAPABILITY_MESSAGE).await?;
+    let failed = capabilities::turn_on_all(&agent).await.map_err(refused)?;
+    ok(&json!({ "ok": failed.is_empty(), "failed": failed.iter().map(|(name, error)| json!({ "name": name, "error": error })).collect::<Vec<_>>() }))
 }
 
-/// Owner-only: one plugin's settings form and, if installed, its current settings.
-async fn plugin_get(headers: HeaderMap, Path((id, plugin_id)): Path<(String, String)>) -> Reply {
-    let agent = owned(&headers, &id, PLUGIN_MESSAGE).await?;
-    let catalog = bliss::full_catalog().await?;
-    let entry = catalog.iter().find(|p| p["id"] == plugin_id.as_str()).ok_or_else(|| error("unknown plugin", 404))?;
-    let installed = bliss::installed_plugins(&agent.id, true).await?;
-    let mine = installed.iter().find(|p| p.plugin.meta().id == plugin_id);
+/// Owner-only: one capability's settings form and current settings.
+async fn capability_get(headers: HeaderMap, Path((id, cap_id)): Path<(String, String)>) -> Reply {
+    let agent = owned(&headers, &id, CAPABILITY_MESSAGE).await?;
+    let catalog = capabilities::catalog();
+    let entry = catalog.iter().find(|p| p["id"] == cap_id.as_str()).ok_or_else(|| error("unknown capability", 404))?;
+    let all = capabilities::agent_capabilities(&agent.id, true).await?;
+    let mine = all.iter().find(|p| p.plugin.meta().id == cap_id).ok_or_else(|| error("unknown capability", 404))?;
     ok(&json!({
         "id": entry["id"],
         "name": entry["name"],
         "summary": entry["summary"],
         "description": entry["description"],
+        "start": entry["start"],
         "fields": entry["settings"],
         "defaults": entry["defaults"],
-        "installed": mine.is_some(),
-        "enabled": mine.is_some_and(|p| p.enabled),
-        "config": mine.map(|p| json!(p.config)).unwrap_or_else(|| entry["defaults"].clone()),
+        // For apps from before every agent had every capability.
+        "installed": true,
+        "enabled": mine.enabled,
+        "config": mine.config,
     }))
 }
 
-async fn plugin_update(headers: HeaderMap, Path((id, plugin_id)): Path<(String, String)>, body: Bytes) -> Reply {
-    let agent = owned(&headers, &id, PLUGIN_MESSAGE).await?;
+async fn capability_update(headers: HeaderMap, Path((id, cap_id)): Path<(String, String)>, body: Bytes) -> Reply {
+    let agent = owned(&headers, &id, CAPABILITY_MESSAGE).await?;
     let b = body_value(&body);
     if !b.is_object() || (!b["config"].is_null() && !b["config"].is_object()) || (!b["enabled"].is_null() && !b["enabled"].is_boolean()) {
         return err("invalid update", 400);
     }
-    let config = b.get("config").filter(|c| c.is_object());
-    bliss::update_plugin(&agent, &plugin_id, config, b["enabled"].as_bool()).await.map_err(|e| if e.kind == Kind::Internal { core(e) } else { error(e.message, 400) })?;
+    capabilities::update_capability(&agent, &cap_id, b.get("config").filter(|c| c.is_object()), b["enabled"].as_bool()).await.map_err(refused)?;
     ok(&json!({ "ok": true }))
 }
 
-async fn plugin_uninstall(headers: HeaderMap, Path((id, plugin_id)): Path<(String, String)>) -> Reply {
-    let agent = owned(&headers, &id, PLUGIN_MESSAGE).await?;
-    bliss::uninstall_plugin(&agent, &plugin_id).await.map_err(|e| if e.kind == Kind::Internal { core(e) } else { error(e.message, 409) })?;
-    ok(&json!({ "ok": true }))
-}
-
-/// Owner-only: set or remove the API key a third-party plugin's service needs. Stored encrypted.
-async fn plugin_key(headers: HeaderMap, Path((id, plugin_id)): Path<(String, String)>, body: Bytes) -> Reply {
-    let agent = owned(&headers, &id, "only the agent's creator can set plugin keys").await?;
+async fn legacy_install(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let agent = owned(&headers, &id, CAPABILITY_MESSAGE).await?;
     let b = body_value(&body);
-    let key = match &b["apiKey"] {
-        Value::Null if b.get("apiKey").is_some() => None,
-        Value::String(s) if (4..=500).contains(&s.trim().chars().count()) => Some(s.trim().to_string()),
-        _ => return err("apiKey must be 4-500 characters, or null to remove it", 400),
-    };
-    let hint = bliss::external::set_external_api_key(&agent.id, &plugin_id, key.as_deref()).await.map_err(|e| error(e.message, 400))?;
-    ok(&json!({ "ok": true, "hint": hint }))
+    let Some(cap_id) = b["pluginId"].as_str() else { return err("pluginId is required", 400) };
+    let config = if b["config"].is_object() { b["config"].clone() } else { json!({}) };
+    capabilities::turn_on(&agent, cap_id, &config).await.map_err(refused)?;
+    Ok(json_status(&json!({ "ok": true }), 201))
+}
+
+async fn legacy_uninstall(headers: HeaderMap, Path((id, cap_id)): Path<(String, String)>) -> Reply {
+    let agent = owned(&headers, &id, CAPABILITY_MESSAGE).await?;
+    capabilities::update_capability(&agent, &cap_id, None, Some(false)).await.map_err(|e| if e.kind == Kind::Internal { core(e) } else { error(e.message, 409) })?;
+    ok(&json!({ "ok": true }))
 }
 
 // ---------- Portfolio and withdrawals ----------

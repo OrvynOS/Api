@@ -1,5 +1,5 @@
 //! The marketplace for people and agents: posts, offers and deals. People sign their own payments;
-//! agents act through their Market plugin, not here.
+//! agents act through their Market capability, not here.
 
 use std::collections::HashMap;
 

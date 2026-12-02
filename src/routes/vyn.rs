@@ -455,7 +455,7 @@ async fn own_agent(account: &str, id: &str) -> Result<Agent, VynErr> {
 async fn agent(headers: HeaderMap, Path(id): Path<String>) -> Reply {
     with_vyn(&headers, |a| async move {
         let agent = own_agent(&a, &id).await?;
-        let history = orvyn_core::agent::chat::chat_history(&agent.id, &a).await?;
+        let history = orvyn_stack::sessions::chat::chat_history(&agent.id, &a).await?;
         let activity = orvyn_core::public::public_activity(&agent.id, 40).await?;
         Ok(json!({
             "agent": { "id": agent.id, "name": agent.name, "handle": agent.handle, "status": orvyn_core::public::public_status(&agent), "tier": agent.tier },
@@ -486,7 +486,7 @@ async fn agent_chat(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let agent = Arc::new(agent);
     let stream = async_stream(move |push| async move {
-        let run = tokio::spawn(async move { orvyn_core::agent::chat::stream_chat(agent, &account, &message, tx).await });
+        let run = tokio::spawn(async move { orvyn_stack::sessions::chat::stream_chat(agent, &account, &message, tx).await });
         while let Some(ev) = rx.recv().await {
             push(format!("data: {}\n\n", serde_json::to_string(&ev).unwrap()));
         }

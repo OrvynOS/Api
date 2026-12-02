@@ -27,13 +27,14 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     orvyn_core::db::use_database(pool);
+    orvyn_stack::install();
+    eprintln!("agent stack {}", orvyn_stack::VERSION);
 
     // Jobs are claimed in the database with leases, so a restart picks up where it left off.
     let orchestrate = !matches!(std::env::var("ORVYN_ORCHESTRATOR").as_deref(), Ok("off" | "0" | "false"));
     let worker = orchestrate.then(|| start_worker(WorkerOptions { role: Role::Orchestrator, agent_id: None, concurrency: None }));
     if let Some(w) = &worker {
-        let plugins = if w.tasks.iter().any(|t| t == "claim-fees") { " + plugin jobs" } else { "" };
-        eprintln!("orchestrator started: {}{plugins}", w.tasks.join(", "));
+        eprintln!("orchestrator started: {}", w.tasks.join(", "));
     }
 
     let mail = orvyn_api::mail_host::start()?;

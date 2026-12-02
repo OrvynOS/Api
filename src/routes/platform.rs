@@ -1,5 +1,5 @@
 //! Self-hosted agents connecting to Orvyn, AI keys and models, billing configuration, Binance Pay
-//! orders and webhook, the plugin library and third-party submissions, and OrvynPay payees.
+//! orders and webhook, every agent's capabilities, and OrvynPay payees.
 
 use std::collections::HashMap;
 
@@ -8,10 +8,9 @@ use axum::extract::{Path, Query};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::Router;
-use orvyn_core::bliss::external;
 use orvyn_core::error::Kind;
 use orvyn_core::secrets::{decrypt_secret, SecretKind};
-use orvyn_core::{billing, binancepay, bliss, external_agents, orvynpay};
+use orvyn_core::{billing, binancepay, capabilities, external_agents, orvynpay};
 use serde_json::{json, Value};
 
 use crate::check::is_hex_signature;
@@ -27,9 +26,9 @@ pub fn routes() -> Router {
         .route("/api/billing/config", get(billing_config))
         .route("/api/binance-pay/orders/{order_id}", get(binance_order))
         .route("/api/binance-pay/webhook", post(binance_webhook))
-        .route("/api/bliss", get(library))
-        .route("/api/bliss/submissions", get(submissions).post(submit))
-        .route("/api/bliss/submissions/{slug}/review", post(review))
+        .route("/api/capabilities", get(catalog))
+        // The same list, for apps from before it moved.
+        .route("/api/bliss", get(catalog))
         .route("/api/pay/resolve", get(pay_resolve))
 }
 
@@ -197,75 +196,11 @@ async fn binance_webhook(headers: HeaderMap, body: Bytes) -> Reply {
     }
 }
 
-// ---------- Plugin library ----------
+// ---------- Capabilities ----------
 
-/// The Bliss plugin library: first-party plugins plus approved third-party ones.
-async fn library() -> Reply {
-    ok(&bliss::full_catalog().await?)
-}
-
-fn submission_view(row: &orvyn_core::db::ExternalPlugin) -> Value {
-    json!({
-        "slug": row.slug,
-        "id": external::external_id(&row.slug),
-        "submittedBy": row.submitted_by,
-        "live": row.live,
-        "submission": row.submission,
-        "suspended": row.suspended,
-        "reviewNote": row.review_note,
-        "reviewedBy": row.reviewed_by,
-        "reviewedAt": row.reviewed_at.map(|t| t.timestamp_millis()),
-        "updatedAt": row.updated_at.timestamp_millis(),
-    })
-}
-
-/// Signed in: your submissions. Reviewers (`?all=1`): every listing, pending first.
-async fn submissions(headers: HeaderMap, Query(q): Q) -> Reply {
-    let account = require_account(&headers, "connect your wallet first")?;
-    let all = q.get("all").map(String::as_str) == Some("1");
-    let admin = external::is_admin(Some(&account));
-    if all && !admin {
-        return err("only Orvyn reviewers can see every submission", 403);
-    }
-    let mut rows = if all { external::plugins_for_review().await? } else { external::plugins_submitted_by(&account).await? };
-    rows.sort_by_key(|r| !r.submission.as_ref().is_some_and(|s| !s.is_null()));
-    ok(&json!({ "reviewer": admin, "plugins": rows.iter().map(submission_view).collect::<Vec<_>>() }))
-}
-
-/// Submit a third-party plugin (or a new version of yours). Then it waits for review.
-async fn submit(headers: HeaderMap, body: Bytes) -> Reply {
-    let account = require_account(&headers, "connect your wallet first")?;
-    if rate_limited(&format!("plugin-submit:{account}"), 5) {
-        return err("too many submissions; wait a minute", 429);
-    }
-    match external::submit_plugin(&account, &body_value(&body)).await {
-        Ok(r) => {
-            let mut v = json!({ "ok": true });
-            if let (Some(o), Some(extra)) = (v.as_object_mut(), r.as_object()) {
-                o.extend(extra.clone());
-            }
-            Ok(json_status(&v, 201))
-        }
-        Err(e) if e.kind != Kind::Internal => err(e.message, 400),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Reviewers only: approve or reject a submission, or suspend a live plugin for every agent.
-async fn review(headers: HeaderMap, Path(slug): Path<String>, body: Bytes) -> Reply {
-    let account = current_account(&headers);
-    if !external::is_admin(account.as_deref()) {
-        return err("only Orvyn reviewers can review plugins", 403);
-    }
-    let b = body_value(&body);
-    let action = b["action"].as_str().filter(|a| matches!(*a, "approve" | "reject" | "suspend" | "unsuspend"));
-    let note_ok = b["note"].is_null() || b["note"].as_str().is_some_and(|n| n.chars().count() <= 1000);
-    let Some(action) = action.filter(|_| note_ok) else { return err("invalid review", 400) };
-    match external::review_plugin(account.as_deref().unwrap_or(""), &slug, action, b["note"].as_str()).await {
-        Ok(()) => ok(&json!({ "ok": true })),
-        Err(e) if e.kind != Kind::Internal => err(e.message, 400),
-        Err(e) => Err(e.into()),
-    }
+/// What every agent can do, with each capability's settings and whether it starts on.
+async fn catalog() -> Reply {
+    ok(&capabilities::catalog())
 }
 
 // ---------- OrvynPay ----------

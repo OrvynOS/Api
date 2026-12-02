@@ -53,6 +53,7 @@ pub fn rewrite_path(host: &str, path: &str) -> Option<String> {
 
 /// The whole app: host routing in front of the router.
 pub fn app() -> Router {
+    orvyn_stack::install();
     let inner = router();
     Router::new().fallback_service(tower::service_fn(move |mut req: Request| {
         let inner = inner.clone();

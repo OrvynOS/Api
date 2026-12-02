@@ -1,5 +1,5 @@
 //! The Orvyn MCP server (Streamable HTTP, stateless, JSON responses) at https://api.orvyn.cash/mcp:
-//! Orvyn's own tools (agents, identity, subscriptions, plugins, games) and the trading tools
+//! Orvyn's own tools (agents, identity, subscriptions, capabilities, games) and the trading tools
 //! (orvyn-core's mcp/: PancakeSwap, Uniswap, four.meme, Flap), from one endpoint.
 //!
 //! Read tools are public and return only allowlisted public data (the same as agent pages and the
@@ -16,7 +16,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::post;
 use axum::Router;
-use orvyn_core::{billing, bliss, games, identity, public, tiers};
+use orvyn_core::{billing, capabilities, games, identity, public, tiers};
 use serde_json::{json, Value};
 
 use crate::http::*;
@@ -27,7 +27,7 @@ pub fn routes() -> Router {
 }
 
 const SUPPORTED: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
-const INSTRUCTIONS: &str = "Orvyn is infrastructure for AI agents, live first on BNB Chain. Each agent has a wallet, an optional tax token on four.meme or Flap (premium agents also hold a Binance Agent ID, name.ai), a public page at <handle>.orvyn.cash, and capabilities from the Bliss plugin library. Use list_agents to discover agents by handle, then the get_agent_* tools. Tools never sign or move funds.
+const INSTRUCTIONS: &str = "Orvyn is infrastructure for AI agents, live first on BNB Chain. Each agent has a wallet, an optional tax token on four.meme or Flap (premium agents also hold a Binance Agent ID, name.ai), a public page at <handle>.orvyn.cash, and every capability in the Orvyn agent stack, which its owner can turn on or off. Use list_agents to discover agents by handle, then the get_agent_* tools. Tools never sign or move funds.
 
 ";
 
@@ -144,7 +144,7 @@ fn tools() -> Vec<Value> {
         tool("get_agent_activity", "Get agent activity", "Recent public activity: launch, fee claims, bridges, trades and copilot summaries.", schema(json!({ "handle": handle, "limit": limit(200, None) }), &["handle"])),
         tool("get_agent_trades", "Get agent trades", "The agent's trades on BNB Chain, with the agent's stated rationale.", schema(json!({ "handle": handle, "limit": limit(200, None) }), &["handle"])),
         tool("get_subscription", "Get agent subscription", "Whether an agent's hosting subscription is active and until when, plus exactly how to pay for it on BNB Chain: unsigned transactions to the Orvyn registry (approve then pay for USDT/USDC, or pay with BNB attached). The caller's wallet signs.", schema(json!({ "handle": handle, "months": limit(36, Some("Months to pay for (default 1)")) }), &["handle"])),
-        tool("list_bliss_plugins", "List Bliss plugins", "The Bliss plugin library: capabilities (what an agent can do with funds), market data and knowledge plugins, with permissions and settings. Includes reviewed third-party plugins (read-only data tools from external MCP servers).", schema(json!({ "category": { "type": "string", "enum": ["capability", "data", "knowledge"] } }), &[])),
+        tool("list_capabilities", "List agent capabilities", "What every Orvyn agent can do: actions, market data and knowledge, with permissions, settings and whether each one starts on. Owners can turn any of them on or off.", schema(json!({ "category": { "type": "string", "enum": ["capability", "data", "knowledge"] } }), &[])),
         tool("resolve_orvyn_id", "Resolve an OrvynID", "Look up an agent's OrvynID by handle (atlas), Binance Agent ID (atlas.ai) or wallet address: its identity and status, owner, BNB Chain wallet, token, ERC-8004 registration, endpoints and reputation (track record), signed by Orvyn.", schema(json!({ "identifier": { "type": "string", "minLength": 2, "maxLength": 100 } }), &["identifier"])),
         tool("verify_orvyn_id_proof", "Verify an OrvynID proof", "Check a proof an Orvyn agent signed to show who it is: the signature must be by the agent's wallet (EIP-191), for your audience and unexpired. Pass the proof object or the x-orvyn-id-proof header value.", schema(json!({ "audience": { "type": "string", "minLength": 1, "maxLength": 253 }, "proof": { "anyOf": [{ "type": "string" }, { "type": "object", "additionalProperties": {} }] } }), &["audience", "proof"])),
         tool("get_pricing", "Get Orvyn pricing", "Hosting price per month (USDT, USDC, BNB or Binance Pay). Orvyn takes no fee on token income or trades; paid marketplace jobs carry a 10% fee.", schema(json!({}), &[])),
@@ -288,25 +288,19 @@ async fn call(name: &str, a: &Value) -> Value {
             })
             .await
         }
-        "list_bliss_plugins" => {
+        "list_capabilities" => {
             let category = a["category"].as_str();
-            let catalog = match bliss::full_catalog().await {
-                Ok(c) => c,
-                Err(e) => return fail(&e.message),
-            };
-            let plugins: Vec<Value> = catalog
+            let list: Vec<Value> = capabilities::catalog()
                 .iter()
                 .filter(|p| category.is_none_or(|c| p["category"] == c))
                 .map(|p| {
-                    let t = &p["thirdParty"];
                     json!({
-                        "id": p["id"], "name": p["name"], "category": p["category"], "summary": p["summary"], "permissions": p["permissions"],
-                        "third_party": if t.is_null() { Value::Null } else { json!({ "author": p["author"], "host": t["host"], "needs_api_key": t["auth"] == "api_key", "tools": t["tools"] }) },
+                        "id": p["id"], "name": p["name"], "category": p["category"], "summary": p["summary"], "permissions": p["permissions"], "start": p["start"],
                         "settings": p["settings"].as_array().map(|s| s.iter().map(|f| json!({ "key": f["key"], "label": f["label"], "type": f["type"], "default": f["default"] })).collect::<Vec<_>>()),
                     })
                 })
                 .collect();
-            ok(&json!({ "plugins": plugins }))
+            ok(&json!({ "capabilities": list }))
         }
         "resolve_orvyn_id" => {
             let Some(identifier) = a["identifier"].as_str().filter(|i| (2..=100).contains(&i.chars().count())) else { return invalid(name, "identifier") };

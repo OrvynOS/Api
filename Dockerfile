@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 FROM rust:1-bookworm AS build
 WORKDIR /src
-# Git dependencies (orvyn-core, orvyn-engine, orvyn-node). If they're private:
+# Git dependencies (orvyn-core, orvyn-stack, orvyn-engine, orvyn-node). If they're private:
 #   docker build --secret id=repo_token,env=ORVYN_REPO_TOKEN .
 # (the token is used for this step only and isn't kept in the image)
 COPY . .

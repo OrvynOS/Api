@@ -11,7 +11,7 @@ use axum::routing::get;
 use axum::Router;
 use orvyn_core::db::{db, Agent, MailMessage};
 use orvyn_core::views::owner_agent;
-use orvyn_core::{billing, bliss, evm, hires, mail, tiers};
+use orvyn_core::{billing, capabilities, evm, hires, mail, tiers};
 use serde_json::{json, Value};
 
 use crate::http::*;
@@ -59,18 +59,10 @@ pub async fn load_agent_cards(limit: i64) -> Result<Vec<Card>, ApiError> {
         return Ok(vec![]);
     }
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-    let installed: Vec<(String, String, bool)> = sqlx::query_as("select agent_id, plugin_id, enabled from agent_plugins where agent_id = any($1) order by created_at, plugin_id").bind(&ids).fetch_all(db()).await?;
-    let catalog = bliss::bliss_catalog();
-    let mut capabilities: HashMap<String, Vec<String>> = HashMap::new();
-    for (agent_id, plugin_id, enabled) in installed {
-        if let Some(p) = catalog.iter().find(|p| p["id"] == plugin_id.as_str()) {
-            if p["category"] == "capability" && enabled {
-                capabilities.entry(agent_id).or_default().push(p["name"].as_str().unwrap_or("").to_string());
-            }
-        }
-    }
+    let on = capabilities::capabilities_of_agents(&ids).await?;
+    let mut names: HashMap<String, Vec<String>> = on.into_iter().map(|(id, list)| (id, list.iter().filter(|p| p.plugin.meta().category == "capability").map(|p| p.plugin.meta().name.clone()).collect())).collect();
     let stats = futures_util::future::join_all(rows.iter().map(token_stats)).await;
-    Ok(rows.into_iter().zip(stats).map(|(agent, stats)| Card { capabilities: capabilities.remove(&agent.id).unwrap_or_default(), agent, stats }).collect())
+    Ok(rows.into_iter().zip(stats).map(|(agent, stats)| Card { capabilities: names.remove(&agent.id).unwrap_or_default(), agent, stats }).collect())
 }
 
 fn stat(stats: &Option<Value>, key: &str) -> Value {
