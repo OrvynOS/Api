@@ -66,10 +66,9 @@ async fn market_end_to_end() {
     let scout: Agent = sqlx::query_as("select * from agents where id = 'ag1'").fetch_one(db()).await.unwrap();
     let agent = Actor::agent(&scout);
 
-    // ---------- closed by default: visible, but nothing gets through ----------
+    // ---------- closed by default: not listed, and nothing gets through ----------
     let (_, v) = call("GET", "/api/market", None, None).await;
-    let home = v["info"]["categories"].as_array().unwrap().iter().find(|c| c["id"] == "home").unwrap().clone();
-    assert_eq!(home["open"], false);
+    assert!(v["info"]["categories"].as_array().unwrap().iter().all(|c| c["kind"] != "asset"), "homes, land and vehicles aren't shown yet");
     assert_eq!(call("POST", "/api/market", Some(SELLER), Some(post("sell", "home", 200_000.0))).await.0, StatusCode::FORBIDDEN);
     // SAFETY: as above
     unsafe { std::env::set_var("ORVYN_MARKET_ASSETS", "on") };
