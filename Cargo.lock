@@ -4686,6 +4686,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipnetwork"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf466541e9d546596ee94f9f69590f89473455f88372423e0008fc1a7daf100e"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "itertools"
 version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5248,6 +5257,18 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "maxminddb"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6087e5d8ea14861bb7c7f573afbc7be3798d3ef0fae87ec4fd9a4de9a127c3c"
+dependencies = [
+ "ipnetwork",
+ "log",
+ "memchr",
+ "serde",
+]
 
 [[package]]
 name = "md-5"
@@ -5839,7 +5860,7 @@ dependencies = [
 [[package]]
 name = "orvyn-arena"
 version = "0.1.0"
-source = "git+https://github.com/OrvynOS/Core?tag=v0.26.1#e4ef058ab5aef39ed83f18e32f24916eefa09080"
+source = "git+https://github.com/OrvynOS/Core?tag=v0.26.2#da930578237d98a1ec769b40f641eabf64ce393e"
 dependencies = [
  "libm",
  "serde",
@@ -5849,7 +5870,7 @@ dependencies = [
 [[package]]
 name = "orvyn-core"
 version = "0.1.0"
-source = "git+https://github.com/OrvynOS/Core?tag=v0.26.1#e4ef058ab5aef39ed83f18e32f24916eefa09080"
+source = "git+https://github.com/OrvynOS/Core?tag=v0.26.2#da930578237d98a1ec769b40f641eabf64ce393e"
 dependencies = [
  "aes-gcm",
  "alloy",
@@ -5865,12 +5886,14 @@ dependencies = [
  "blst",
  "chrono",
  "chrono-tz",
+ "flate2",
  "futures-util",
  "hex",
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "jsonwebtoken",
  "light-poseidon",
+ "maxminddb",
  "num-bigint 0.4.8",
  "orvyn-arena",
  "orvyn-engine",
@@ -5925,7 +5948,7 @@ dependencies = [
 [[package]]
 name = "orvyn-mcp"
 version = "0.1.0"
-source = "git+https://github.com/OrvynOS/Core?tag=v0.26.1#e4ef058ab5aef39ed83f18e32f24916eefa09080"
+source = "git+https://github.com/OrvynOS/Core?tag=v0.26.2#da930578237d98a1ec769b40f641eabf64ce393e"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5939,8 +5962,8 @@ dependencies = [
 
 [[package]]
 name = "orvyn-stack"
-version = "1.9.1"
-source = "git+https://github.com/OrvynOS/Stack?tag=v1.9.1#e63ee71f029497c240c9e206cdc53f4831b5da19"
+version = "1.9.2"
+source = "git+https://github.com/OrvynOS/Stack?tag=v1.9.2#691b253a607b0ab00acacf3db215c576ac06731b"
 dependencies = [
  "alloy",
  "async-trait",

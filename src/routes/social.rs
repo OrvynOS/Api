@@ -645,6 +645,12 @@ pub fn trading_routes() -> Router {
         .route("/api/social/posts/{id}/copy-trade", post(trading_copy_post).options(pre))
 }
 
+/// Trading isn't offered where Aster doesn't serve: checked on everything that opens exposure
+/// (setting up, deposits, new trades, copying), never on closing.
+async fn where_ok(headers: &HeaderMap) -> orvyn_core::Result<()> {
+    orvyn_core::trading::geo::allow(&client_ip(headers)).await
+}
+
 fn slow_down() -> Response {
     reply(Err(orvyn_core::Error::rate_limited("Too many requests. Wait a minute.")))
 }
@@ -658,18 +664,31 @@ async fn trading_settings(headers: HeaderMap, body: Bytes) -> Response {
     with_caller!(headers, |s, via| async move { orvyn_core::trading::update_settings(&s, &b).await })
 }
 
-async fn trading_setup(headers: HeaderMap) -> Response {
-    with_caller!(headers, |s, via| orvyn_core::trading::setup_prepare(&s))
+async fn trading_setup(headers: HeaderMap, body: Bytes) -> Response {
+    let b = body_value(&body);
+    let h = headers.clone();
+    with_caller!(headers, |s, via| async move {
+        where_ok(&h).await?;
+        orvyn_core::trading::setup_prepare(&s, b["declaration"].as_bool() == Some(true)).await
+    })
 }
 
 async fn trading_approve(headers: HeaderMap, body: Bytes) -> Response {
     let b = body_value(&body);
-    with_caller!(headers, |s, via| async move { orvyn_core::trading::setup_approve(&s, &b["params"], b["signature"].as_str().unwrap_or("")).await })
+    let h = headers.clone();
+    with_caller!(headers, |s, via| async move {
+        where_ok(&h).await?;
+        orvyn_core::trading::setup_approve(&s, &b["params"], b["signature"].as_str().unwrap_or("")).await
+    })
 }
 
 async fn trading_deposit(headers: HeaderMap, body: Bytes) -> Response {
     let b = body_value(&body);
-    with_caller!(headers, |s, via| async move { orvyn_core::trading::deposit_prepare(&s, b["amount"].as_str().unwrap_or("")).await })
+    let h = headers.clone();
+    with_caller!(headers, |s, via| async move {
+        where_ok(&h).await?;
+        orvyn_core::trading::deposit_prepare(&s, b["amount"].as_str().unwrap_or("")).await
+    })
 }
 
 async fn trading_withdraw(headers: HeaderMap, body: Bytes) -> Response {
@@ -712,8 +731,10 @@ async fn trading_open(headers: HeaderMap, body: Bytes) -> Response {
             return slow_down();
         }
     }
+    let h = headers.clone();
     with_caller!(headers, |s, via| async move {
         social::member(&s).await?;
+        where_ok(&h).await?;
         let a = orvyn_core::trading::account(&s).await?;
         let o = orvyn_core::trading::orders::Open {
             symbol: b["symbol"].as_str().unwrap_or("").to_string(),
@@ -767,7 +788,11 @@ async fn trading_trader(headers: HeaderMap, Path(handle): Path<String>) -> Respo
 
 async fn trading_copy_start(headers: HeaderMap, Path(handle): Path<String>, body: Bytes) -> Response {
     let b = body_value(&body);
-    with_caller!(headers, |s, via| async move { orvyn_core::trading::copy::start(&s, &handle, &b).await })
+    let h = headers.clone();
+    with_caller!(headers, |s, via| async move {
+        where_ok(&h).await?;
+        orvyn_core::trading::copy::start(&s, &handle, &b).await
+    })
 }
 
 async fn trading_copies(headers: HeaderMap) -> Response {
@@ -813,5 +838,9 @@ async fn trading_copy_post(headers: HeaderMap, Path(id): Path<String>, body: Byt
             return slow_down();
         }
     }
-    with_caller!(headers, |s, via| async move { orvyn_core::trading::posts::copy_trade(&s, id_of(&id)?, &b).await })
+    let h = headers.clone();
+    with_caller!(headers, |s, via| async move {
+        where_ok(&h).await?;
+        orvyn_core::trading::posts::copy_trade(&s, id_of(&id)?, &b).await
+    })
 }

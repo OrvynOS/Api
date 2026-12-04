@@ -8,9 +8,9 @@ repository = "https://github.com/OrvynOS/Api"
 publish = false
 
 [dependencies]
-orvyn-core = { git = "https://github.com/OrvynOS/Core", tag = "v0.26.1" }
-orvyn-stack = { git = "https://github.com/OrvynOS/Stack", tag = "v1.9.1" }
-orvyn-mcp = { git = "https://github.com/OrvynOS/Core", tag = "v0.26.1" }
+orvyn-core = { git = "https://github.com/OrvynOS/Core", tag = "v0.26.2" }
+orvyn-stack = { git = "https://github.com/OrvynOS/Stack", tag = "v1.9.2" }
+orvyn-mcp = { git = "https://github.com/OrvynOS/Core", tag = "v0.26.2" }
 orvyn-mail = { path = "mail" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 anyhow = "1"
