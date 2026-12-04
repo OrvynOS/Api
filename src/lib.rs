@@ -1,6 +1,7 @@
 //! Orvyn's API server on orvyn-core: the app's /api routes, the developer API (/v1, /id, /mcp),
 //! Orvyn OAuth and the webhooks. Routes keep the TypeScript API's paths, bodies and responses.
 
+pub mod aster_relay;
 pub mod check;
 pub mod http;
 pub mod mail_host;

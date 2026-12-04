@@ -8,9 +8,9 @@ repository = "https://github.com/OrvynOS/Api"
 publish = false
 
 [dependencies]
-orvyn-core = { git = "https://github.com/OrvynOS/Core", tag = "v0.26.0" }
-orvyn-stack = { git = "https://github.com/OrvynOS/Stack", tag = "v1.9.0" }
-orvyn-mcp = { git = "https://github.com/OrvynOS/Core", tag = "v0.26.0" }
+orvyn-core = { git = "https://github.com/OrvynOS/Core", tag = "v0.26.1" }
+orvyn-stack = { git = "https://github.com/OrvynOS/Stack", tag = "v1.9.1" }
+orvyn-mcp = { git = "https://github.com/OrvynOS/Core", tag = "v0.26.1" }
 orvyn-mail = { path = "mail" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 anyhow = "1"
@@ -21,6 +21,8 @@ url = "2"
 axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 futures-util = "0.3"
+# the Aster relay (orvyn-api aster-relay): user data streams
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tower = { version = "0.5", features = ["util"] }
 chrono = "0.4"
 hex = "0.4"

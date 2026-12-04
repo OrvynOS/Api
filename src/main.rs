@@ -8,6 +8,7 @@
 //!
 //!   orvyn-api            serve and orchestrate (ORVYN_ORCHESTRATOR=off: serve only)
 //!   orvyn-api migrate    apply new migrations (Render's pre-deploy step) and exit
+//!   orvyn-api aster-relay  forward Orvyn's Aster traffic from a region Aster serves (no database)
 
 use std::time::Duration;
 
@@ -17,6 +18,10 @@ use orvyn_core::worker::{start_worker, Role, WorkerOptions};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // The Aster relay runs on its own (Singapore), with no database or settings of the API.
+    if std::env::args().nth(1).as_deref() == Some("aster-relay") {
+        return orvyn_api::aster_relay::serve().await;
+    }
     // The monorepo's root .env when run from a checkout (as the TypeScript API did).
     service::load_dotenv(&["../../.env", ".env"]);
     service::init_env()?;
