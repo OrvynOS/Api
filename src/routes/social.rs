@@ -615,3 +615,203 @@ async fn stream(headers: HeaderMap) -> Response {
     let r = axum::response::IntoResponse::into_response(sse);
     with_headers(r, &[("access-control-allow-origin", "*"), ("cache-control", "no-cache"), ("x-accel-buffering", "no")])
 }
+
+// ---------- Trading: Aster perps, trader records, copy trading (orvyn_core::trading) ----------
+
+pub fn trading_routes() -> Router {
+    orvyn_core::trading::track::start_background();
+    Router::new()
+        .route("/api/social/trading/me", get(trading_me).patch(trading_settings).options(pre))
+        .route("/api/social/trading/setup", post(trading_setup).options(pre))
+        .route("/api/social/trading/setup/approve", post(trading_approve).options(pre))
+        .route("/api/social/trading/deposit", post(trading_deposit).options(pre))
+        .route("/api/social/trading/withdraw", post(trading_withdraw).options(pre))
+        .route("/api/social/trading/withdraw/submit", post(trading_withdraw_submit).options(pre))
+        .route("/api/social/trading/markets", get(trading_markets).options(pre))
+        .route("/api/social/trading/markets/{symbol}", get(trading_market).options(pre))
+        .route("/api/social/trading/marks", get(trading_marks).options(pre))
+        .route("/api/social/trading/orders", post(trading_open).options(pre))
+        .route("/api/social/trading/positions/{symbol}/close", post(trading_close).options(pre))
+        .route("/api/social/trading/positions/{symbol}/protect", post(trading_protect).options(pre))
+        .route("/api/social/trading/positions/{symbol}/share", post(trading_share).options(pre))
+        .route("/api/social/trading/traders", get(trading_traders).options(pre))
+        .route("/api/social/trading/traders/{handle}", get(trading_trader).options(pre))
+        .route("/api/social/trading/traders/{handle}/copy", post(trading_copy_start).options(pre))
+        .route("/api/social/trading/copies", get(trading_copies).options(pre))
+        .route("/api/social/trading/copiers", get(trading_copiers).options(pre))
+        .route("/api/social/trading/copies/{id}", get(trading_copy).patch(trading_copy_update).delete(trading_copy_stop).options(pre))
+        .route("/api/social/trading/copies/{id}/fee/prepare", post(trading_fee_prepare).options(pre))
+        .route("/api/social/trading/copies/{id}/fee/record", post(trading_fee_record).options(pre))
+        .route("/api/social/posts/{id}/copy-trade", post(trading_copy_post).options(pre))
+}
+
+fn slow_down() -> Response {
+    reply(Err(orvyn_core::Error::rate_limited("Too many requests. Wait a minute.")))
+}
+
+async fn trading_me(headers: HeaderMap) -> Response {
+    with_caller!(headers, |s, via| orvyn_core::trading::status(&s))
+}
+
+async fn trading_settings(headers: HeaderMap, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::update_settings(&s, &b).await })
+}
+
+async fn trading_setup(headers: HeaderMap) -> Response {
+    with_caller!(headers, |s, via| orvyn_core::trading::setup_prepare(&s))
+}
+
+async fn trading_approve(headers: HeaderMap, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::setup_approve(&s, &b["params"], b["signature"].as_str().unwrap_or("")).await })
+}
+
+async fn trading_deposit(headers: HeaderMap, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::deposit_prepare(&s, b["amount"].as_str().unwrap_or("")).await })
+}
+
+async fn trading_withdraw(headers: HeaderMap, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::withdraw_prepare(&s, b["amount"].as_str().unwrap_or("")).await })
+}
+
+async fn trading_withdraw_submit(headers: HeaderMap, body: Bytes) -> Response {
+    let b = body_value(&body);
+    let st = |k: &str| b[k].as_str().unwrap_or("").to_string();
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::withdraw_submit(&s, &st("amount"), &st("fee"), &st("nonce"), &st("signature")).await })
+}
+
+async fn trading_markets(headers: HeaderMap) -> Response {
+    with_caller!(headers, |s, via| async move {
+        social::member(&s).await?;
+        orvyn_core::trading::markets().await
+    })
+}
+
+async fn trading_market(headers: HeaderMap, Path(symbol): Path<String>, Query(q): Q) -> Response {
+    with_caller!(headers, |s, via| async move {
+        social::member(&s).await?;
+        orvyn_core::trading::market(&symbol, q.get("interval").map(String::as_str).unwrap_or("15m")).await
+    })
+}
+
+async fn trading_marks(headers: HeaderMap, Query(q): Q) -> Response {
+    let symbols: Vec<String> = q.get("symbols").map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    with_caller!(headers, |s, via| async move {
+        social::member(&s).await?;
+        orvyn_core::trading::marks(&symbols).await
+    })
+}
+
+async fn trading_open(headers: HeaderMap, body: Bytes) -> Response {
+    let b = body_value(&body);
+    if let Ok((s, _)) = caller(&headers).await {
+        if rate_limited(&format!("trading-order:{s}"), 20) {
+            return slow_down();
+        }
+    }
+    with_caller!(headers, |s, via| async move {
+        social::member(&s).await?;
+        let a = orvyn_core::trading::account(&s).await?;
+        let o = orvyn_core::trading::orders::Open {
+            symbol: b["symbol"].as_str().unwrap_or("").to_string(),
+            side: b["side"].as_str().unwrap_or("").to_string(),
+            size_usd: b["sizeUsd"].as_f64().unwrap_or(0.0),
+            leverage: b["leverage"].as_i64().unwrap_or(1),
+            stop_pct: b["stopLossPct"].as_f64().unwrap_or(0.0),
+            take_profit_pct: b["takeProfitPct"].as_f64(),
+        };
+        orvyn_core::trading::orders::open_by_hand(&a, &o, &Default::default()).await
+    })
+}
+
+async fn trading_close(headers: HeaderMap, Path(symbol): Path<String>, body: Bytes) -> Response {
+    let b = body_value(&body);
+    if let Ok((s, _)) = caller(&headers).await {
+        if rate_limited(&format!("trading-order:{s}"), 20) {
+            return slow_down();
+        }
+    }
+    with_caller!(headers, |s, via| async move {
+        social::member(&s).await?;
+        let a = orvyn_core::trading::account(&s).await?;
+        orvyn_core::trading::orders::close_by_hand(&a, &symbol, b["qty"].as_f64()).await
+    })
+}
+
+async fn trading_protect(headers: HeaderMap, Path(symbol): Path<String>, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move {
+        social::member(&s).await?;
+        let a = orvyn_core::trading::account(&s).await?;
+        orvyn_core::trading::orders::protect_by_hand(&a, &symbol, b["stopLossPct"].as_f64().unwrap_or(0.0), b["takeProfitPct"].as_f64()).await
+    })
+}
+
+async fn trading_share(headers: HeaderMap, Path(symbol): Path<String>, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move {
+        orvyn_core::trading::posts::share(&s, &symbol, b["text"].as_str().unwrap_or(""), b["community"].as_str().filter(|c| !c.is_empty()).map(String::from)).await
+    })
+}
+
+async fn trading_traders(headers: HeaderMap, Query(q): Q) -> Response {
+    with_caller!(headers, |s, via| orvyn_core::trading::traders::leaderboard(&s, q.get("sort").map(String::as_str).unwrap_or("roi"), q.get("kind").map(String::as_str).unwrap_or("all")))
+}
+
+async fn trading_trader(headers: HeaderMap, Path(handle): Path<String>) -> Response {
+    with_caller!(headers, |s, via| orvyn_core::trading::traders::record(&s, &handle))
+}
+
+async fn trading_copy_start(headers: HeaderMap, Path(handle): Path<String>, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::copy::start(&s, &handle, &b).await })
+}
+
+async fn trading_copies(headers: HeaderMap) -> Response {
+    with_caller!(headers, |s, via| orvyn_core::trading::copy::mine_list(&s))
+}
+
+async fn trading_copiers(headers: HeaderMap) -> Response {
+    with_caller!(headers, |s, via| orvyn_core::trading::copy::copiers(&s))
+}
+
+fn copy_id(id: &str) -> orvyn_core::Result<i64> {
+    id.parse().map_err(|_| orvyn_core::Error::not_found("No such copy."))
+}
+
+async fn trading_copy(headers: HeaderMap, Path(id): Path<String>) -> Response {
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::copy::events(&s, copy_id(&id)?).await })
+}
+
+async fn trading_copy_update(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::copy::update(&s, copy_id(&id)?, &b).await })
+}
+
+async fn trading_copy_stop(headers: HeaderMap, Path(id): Path<String>, Query(q): Q) -> Response {
+    let close = q.get("close").is_some_and(|c| c == "1" || c == "true");
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::copy::stop(&s, copy_id(&id)?, close).await })
+}
+
+async fn trading_fee_prepare(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::copy::fee_prepare(&s, copy_id(&id)?, b["symbol"].as_str().unwrap_or("USDT")).await })
+}
+
+async fn trading_fee_record(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
+    let b = body_value(&body);
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::copy::fee_record(&s, copy_id(&id)?, b["txHash"].as_str().unwrap_or("")).await })
+}
+
+async fn trading_copy_post(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
+    let b = body_value(&body);
+    if let Ok((s, _)) = caller(&headers).await {
+        if rate_limited(&format!("trading-order:{s}"), 20) {
+            return slow_down();
+        }
+    }
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::posts::copy_trade(&s, id_of(&id)?, &b).await })
+}
