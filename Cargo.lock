@@ -5962,8 +5962,8 @@ dependencies = [
 
 [[package]]
 name = "orvyn-stack"
-version = "1.10.0"
-source = "git+https://github.com/OrvynOS/Stack?tag=v1.10.0#af2ca9b4eeb92f172b5136ff7e8fb76a4e83a10a"
+version = "1.10.1"
+source = "git+https://github.com/OrvynOS/Stack?tag=v1.10.1#0e05e968a1d8f40da3de12d15ad6f17448917e33"
 dependencies = [
  "alloy",
  "async-trait",

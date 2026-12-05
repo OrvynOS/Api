@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 orvyn-core = { git = "https://github.com/OrvynOS/Core", tag = "v0.27.0" }
-orvyn-stack = { git = "https://github.com/OrvynOS/Stack", tag = "v1.10.0" }
+orvyn-stack = { git = "https://github.com/OrvynOS/Stack", tag = "v1.10.1" }
 orvyn-mcp = { git = "https://github.com/OrvynOS/Core", tag = "v0.27.0" }
 orvyn-mail = { path = "mail" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
