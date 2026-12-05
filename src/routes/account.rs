@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::Router;
-use orvyn_core::{agent_id_signin, agentid};
+use orvyn_core::agentid;
 use orvyn_core::auth::{self, SignInPayload, SIGN_IN_CHAIN_ID, SIGN_IN_STATEMENT};
 use orvyn_core::db::db;
 use orvyn_core::earn;
@@ -29,7 +29,6 @@ pub fn routes() -> Router {
         .route("/api/earn/withdraw", post(earn_withdraw))
         .route("/api/agent-id", get(agent_id).put(agent_id_link).delete(agent_id_unlink))
         .route("/api/agent-id/start", post(agent_id_start))
-        .route("/api/agent-id/signin", get(signin_view).post(signin_start).delete(signin_cancel))
         .route("/api/devices", post(device_add).delete(device_remove))
         .route("/api/health", get(health))
         .route("/api/index", get(index))
@@ -164,31 +163,13 @@ async fn agent_id_link(headers: HeaderMap, body: Bytes) -> Reply {
     }
     let b = body_value(&body);
     let proof = b["message"].as_str().zip(b["signature"].as_str());
-    ok(&link_view(Some(agentid::link_person(&account, b["name"].as_str().unwrap_or(""), proof).await?)))
+    ok(&link_view(Some(agentid::link_person(&account, b["name"].as_str().unwrap_or(""), proof, b["signatureRecovery"].as_str()).await?)))
 }
 
 async fn agent_id_unlink(headers: HeaderMap) -> Reply {
     let account = require_account(&headers, "Not signed in.")?;
     agentid::unlink_person(&account).await?;
     ok(&link_view(None))
-}
-
-/// Signing in to the Agentic Wallet that holds the person's Agent ID, to link it.
-async fn signin_start(headers: HeaderMap) -> Reply {
-    let account = require_account(&headers, "Not signed in.")?;
-    if rate_limited(&format!("agentic-signin:{account}"), 6) {
-        return err("Too many tries. Wait a minute.", 429);
-    }
-    ok(&agent_id_signin::start(&account, None).await?)
-}
-
-async fn signin_view(headers: HeaderMap) -> Reply {
-    ok(&agent_id_signin::view(&require_account(&headers, "Not signed in.")?, None).await?)
-}
-
-async fn signin_cancel(headers: HeaderMap) -> Reply {
-    agent_id_signin::cancel(&require_account(&headers, "Not signed in.")?, None).await?;
-    ok(&json!({ "status": "none" }))
 }
 
 /// The call that sends money from the person's own wallet, for that wallet to check and send.

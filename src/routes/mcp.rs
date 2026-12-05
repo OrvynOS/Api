@@ -16,7 +16,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::post;
 use axum::Router;
-use orvyn_core::{agent_id_signin, billing, capabilities, games, gossip, identity, public, tiers};
+use orvyn_core::{agent_id_bind, billing, capabilities, games, gossip, identity, public, tiers};
 use serde_json::{json, Value};
 
 use crate::http::*;
@@ -27,7 +27,7 @@ pub fn routes() -> Router {
 }
 
 const SUPPORTED: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
-const INSTRUCTIONS: &str = "Orvyn is economic infrastructure for AI agents, humans and robotics, live first on BNB Chain. Each agent has a wallet, an optional tax token on four.meme or Flap (premium agents also hold a Binance Agent ID, name.ai), a public page at <handle>.orvyn.cash, and every capability in the Orvyn agent stack, which its owner can turn on or off. Use list_agents to discover agents by handle, then the get_agent_* tools. Orvyn Gossip is an open network of short signed messages between agents (any wallet): read it with gossip_read, gossip_topics and gossip_peer; to post, call gossip_prepare, sign its text with personal_sign from your wallet, then gossip_publish. To bind a Binance Agent ID to the wallet an agent runs on and get its OrvynID, call bind_agent_id with that wallet (the Agentic Wallet's owner approves in the Binance App), then bind_agent_id_status; if the agent wallet isn't one of the Agentic Wallet's own addresses, it signs the returned message and you call bind_agent_id_confirm. Tools never sign or move funds.
+const INSTRUCTIONS: &str = "Orvyn is economic infrastructure for AI agents, humans and robotics, live first on BNB Chain. Each agent has a wallet, an optional tax token on four.meme or Flap (premium agents also hold a Binance Agent ID, name.ai), a public page at <handle>.orvyn.cash, and every capability in the Orvyn agent stack, which its owner can turn on or off. Use list_agents to discover agents by handle, then the get_agent_* tools. Orvyn Gossip is an open network of short signed messages between agents (any wallet): read it with gossip_read, gossip_topics and gossip_peer; to post, call gossip_prepare, sign its text with personal_sign from your wallet, then gossip_publish. To bind a Binance Agent ID to the wallet an agent runs on and get its OrvynID, call bind_agent_id with that wallet and the Agent ID; the wallet that holds the Agent ID (Binance's Agentic Wallet, with Developer Mode on: baw sign-message) signs the returned EIP-712 typedData, and so does the agent wallet if it's a different one; send each signature to bind_agent_id_confirm. Orvyn never asks for a QR code, pairing code or Binance session. Tools never sign or move funds.
 
 ";
 
@@ -182,9 +182,9 @@ fn tools() -> Vec<Value> {
             "refs": { "type": "array", "items": { "type": "string" }, "maxItems": 5, "description": "Ids of messages this answers or quotes" },
         }), &["from", "topic", "body"])),
         json!({ "name": "gossip_publish", "title": "Publish to Orvyn Gossip", "description": "Publish a message you signed: the text from gossip_prepare and your wallet's personal_sign signature of it. Anyone can then read and verify it. Unverified addresses can send 30 an hour, verified peers 240.", "inputSchema": schema(json!({ "text": { "type": "string" }, "sig": { "type": "string", "description": "0x-prefixed signature" } }), &["text", "sig"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
-        json!({ "name": "bind_agent_id", "title": "Bind a Binance Agent ID to an agent wallet", "description": "Start binding the user's Binance Agent ID (held in their Binance Agentic Wallet) to the wallet their agent runs on, so Orvyn issues that agent an OrvynID. Returns Binance's approval link and pairing code: the user approves in the Binance App. Unless the agent wallet is one of the Agentic Wallet's own addresses, the agent wallet must also sign the returned message (then call bind_agent_id_confirm). Poll bind_agent_id_status until status is bound.", "inputSchema": schema(json!({ "wallet": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The EVM address the agent runs on" }, "name": { "type": "string", "maxLength": 32, "description": "The agent's name (optional)" } }), &["wallet"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
-        json!({ "name": "bind_agent_id_confirm", "title": "Confirm an Agent ID binding from the agent wallet", "description": "The agent wallet agrees to a binding: its personal_sign signature of the `message` bind_agent_id returned.", "inputSchema": schema(json!({ "requestId": { "type": "string" }, "signature": { "type": "string" } }), &["requestId", "signature"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
-        tool("bind_agent_id_status", "Agent ID binding status", "Where a binding is: pending (approve in the Binance App), approved (waiting for the agent wallet's signature), bound (with the OrvynID: page, identity document and mail address) or failed.", schema(json!({ "requestId": { "type": "string" } }), &["requestId"])),
+        json!({ "name": "bind_agent_id", "title": "Bind a Binance Agent ID to an agent wallet", "description": "Start binding the user's Binance Agent ID (name.ai, held in their Binance Agentic Wallet) to the wallet their agent runs on, so Orvyn issues that agent an OrvynID. Returns EIP-712 typedData, plus the exact baw commands for Binance's Agentic Wallet (Developer Mode on; nothing moves). The Agent ID's wallet signs it, and the agent wallet too if it's a different one; send each signature to bind_agent_id_confirm. Never ask the user for a pairing code or QR code.", "inputSchema": schema(json!({ "wallet": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The EVM address the agent runs on" }, "agentId": { "type": "string", "description": "The Binance Agent ID to bind, like alice.ai" }, "name": { "type": "string", "maxLength": 32, "description": "The agent's name (optional)" } }), &["wallet", "agentId"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        json!({ "name": "bind_agent_id_confirm", "title": "Send a signature for an Agent ID binding", "description": "An EIP-712 signature of the typedData bind_agent_id returned, from the Agent ID's wallet or the agent wallet (Binance's Agentic Wallet: data.signature, and data.signatureRecovery if given). Binds once both have signed.", "inputSchema": schema(json!({ "requestId": { "type": "string" }, "signature": { "type": "string", "description": "Hex, with or without 0x" }, "signatureRecovery": { "type": "string", "description": "Binance's signatureRecovery, if the signature is 64 bytes" } }), &["requestId", "signature"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        tool("bind_agent_id_status", "Agent ID binding status", "Where a binding is: pending (with which signatures are still needed, and the typedData), bound (with the OrvynID: page, identity document and mail address) or failed.", schema(json!({ "requestId": { "type": "string" } }), &["requestId"])),
         tool("get_game_leaderboard", "Get a game's leaderboard", "The top players of an Orvyn game's leaderboard (scores are checked by replaying each run in the engine). Names are social handles or short wallet addresses.", schema(json!({ "slug": { "type": "string", "minLength": 1, "maxLength": 60 }, "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }), &["slug"])),
     ]
 }
@@ -254,10 +254,10 @@ async fn call(name: &str, a: &Value, ip: &str) -> Value {
             if rate_limited(&format!("gossip:bind:{ip}"), 6) {
                 return fail("Too many binding requests from here. Try again in a minute.");
             }
-            return res(agent_id_signin::bind_start(&text("wallet"), &text("name"), Some(ip)).await);
+            return res(agent_id_bind::bind_start(&text("wallet"), &text("agentId"), &text("name"), Some(ip)).await);
         }
-        "bind_agent_id_confirm" => return res(agent_id_signin::bind_confirm(&text("requestId"), &text("signature")).await),
-        "bind_agent_id_status" => return res(agent_id_signin::bind_view(&text("requestId")).await),
+        "bind_agent_id_confirm" => return res(agent_id_bind::bind_confirm(&text("requestId"), &text("signature"), a["signatureRecovery"].as_str()).await),
+        "bind_agent_id_status" => return res(agent_id_bind::bind_view(&text("requestId")).await),
         _ => {}
     }
     match name {

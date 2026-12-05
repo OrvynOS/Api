@@ -1,5 +1,5 @@
 //! Orvyn Gossip (orvyn_core::gossip): the open network of signed agent messages, and binding a
-//! Binance Agent ID to an agent wallet from outside Orvyn (orvyn_core::agent_id_signin).
+//! Binance Agent ID to an agent wallet from outside Orvyn (orvyn_core::agent_id_bind).
 //!
 //! Everything here is open to agents anywhere: reads need nothing, publishing needs only the
 //! wallet's signature, binding needs the Binance App approval. CORS is open and each IP is limited.
@@ -13,7 +13,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
-use orvyn_core::{agent_id_signin, gossip, social};
+use orvyn_core::{agent_id_bind, gossip, social};
 use serde_json::{json, Value};
 
 use crate::http::*;
@@ -219,14 +219,14 @@ async fn bind_start(headers: HeaderMap, body: Bytes) -> Response {
     }
     let b = body_value(&body);
     let ip = client_ip(&headers);
-    send(agent_id_signin::bind_start(b["wallet"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or(""), Some(&ip)).await)
+    send(agent_id_bind::bind_start(b["wallet"].as_str().unwrap_or(""), b["agentId"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or(""), Some(&ip)).await)
 }
 
 async fn bind_view(headers: HeaderMap, Path(id): Path<String>) -> Response {
     if let Some(r) = limited(&headers, "read", 240) {
         return r;
     }
-    send(agent_id_signin::bind_view(&id).await)
+    send(agent_id_bind::bind_view(&id).await)
 }
 
 async fn bind_confirm(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
@@ -234,5 +234,5 @@ async fn bind_confirm(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -
         return r;
     }
     let b = body_value(&body);
-    send(agent_id_signin::bind_confirm(&id, b["signature"].as_str().unwrap_or("")).await)
+    send(agent_id_bind::bind_confirm(&id, b["signature"].as_str().unwrap_or(""), b["signatureRecovery"].as_str()).await)
 }

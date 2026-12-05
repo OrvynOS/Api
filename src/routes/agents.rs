@@ -15,7 +15,7 @@ use orvyn_core::db::{db, Agent, AgentLog, KnowledgeDoc, Trade};
 use orvyn_core::error::Kind;
 use orvyn_core::evm;
 use orvyn_core::views::{owner_agent, public_agent};
-use orvyn_core::{agent_id_signin, billing, capabilities, cards, hires, hosting, invoices, mail, tiers, withdraw};
+use orvyn_core::{billing, capabilities, cards, hires, hosting, invoices, mail, tiers, withdraw};
 use serde_json::{json, Value};
 
 use crate::check::{check_tax, is_hex_signature, is_url, Check};
@@ -26,7 +26,7 @@ pub fn routes() -> Router {
         .route("/api/agents", get(list).post(create))
         .route("/api/agents/{id}", get(detail).patch(update))
         .route("/api/agents/{id}/agent-id", get(agent_id_get).post(agent_id_claim).delete(agent_id_unlink))
-        .route("/api/agents/{id}/agent-id/signin", get(signin_view).post(signin_start).delete(signin_cancel))
+        .route("/api/agents/{id}/agent-id/start", post(agent_id_start))
         .route("/api/agents/{id}/billing", post(billing_sync))
         .route("/api/agents/{id}/billing/binance-pay", post(binance_pay))
         .route("/api/agents/{id}/billing/pay", get(billing_pay))
@@ -314,36 +314,33 @@ async fn agent_id_unlink(headers: HeaderMap, Path(id): Path<String>) -> Reply {
     ok(&json!({ "agent": owner_agent(&agent_or_404(&id).await?) }))
 }
 
-/// Owner-only: link a Binance Agent ID to the agent (held on chain by its wallet or the creator's).
+/// Owner-only: link a Binance Agent ID to the agent: held on chain by its wallet or the creator's,
+/// or by another wallet (an Agentic Wallet) that signed the typed data from `agent-id/start`.
 async fn agent_id_claim(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
     let agent = owned(&headers, &id, "only the agent's creator can claim its Agent ID").await?;
-    let name = body_value(&body)["name"].as_str().map(str::trim).filter(|n| (1..=70).contains(&n.chars().count())).map(String::from);
+    let b = body_value(&body);
+    let name = b["name"].as_str().map(str::trim).filter(|n| (1..=70).contains(&n.chars().count())).map(String::from);
     let Some(name) = name else { return err("send { name: \"alice.ai\" }", 400) };
-    match orvyn_core::agentid::claim_agent_id(&agent, &name).await {
+    let linked = match (b["message"].as_str(), b["signature"].as_str()) {
+        (Some(m), Some(s)) => orvyn_core::agentid::link_agent_signed(&agent, &name, m, s, b["signatureRecovery"].as_str()).await,
+        _ => orvyn_core::agentid::claim_agent_id(&agent, &name).await,
+    };
+    match linked {
         Ok(updated) => ok(&json!({ "agent": owner_agent(&updated), "premium": orvyn_core::agentid::is_premium(&updated), "email": mail::agent_address(updated.handle.as_deref()) })),
         Err(e) if matches!(e.kind, Kind::Invalid | Kind::Conflict | Kind::Forbidden | Kind::NotFound) => err(e.message, 400),
         Err(e) => err(e.message, 502),
     }
 }
 
-/// Signing in to the Agentic Wallet that holds the agent's Agent ID, to link it.
-async fn signin_start(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+/// Start linking an Agent ID to the agent: nothing to sign if it's in the agent's wallet or its
+/// owner's, otherwise the typed data the wallet that holds it signs.
+async fn agent_id_start(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
     let agent = owned(&headers, &id, "only the agent's creator can link its Agent ID").await?;
-    if rate_limited(&format!("agentic-signin:{}", agent.owner_account_id), 6) {
+    if rate_limited(&format!("agent-id:{}", agent.owner_account_id), 20) {
         return err("Too many tries. Wait a minute.", 429);
     }
-    ok(&agent_id_signin::start(&agent.owner_account_id, Some(&agent)).await?)
-}
-
-async fn signin_view(headers: HeaderMap, Path(id): Path<String>) -> Reply {
-    let agent = owned(&headers, &id, "only the agent's creator can link its Agent ID").await?;
-    ok(&agent_id_signin::view(&agent.owner_account_id, Some(&agent)).await?)
-}
-
-async fn signin_cancel(headers: HeaderMap, Path(id): Path<String>) -> Reply {
-    let agent = owned(&headers, &id, "only the agent's creator can link its Agent ID").await?;
-    agent_id_signin::cancel(&agent.owner_account_id, Some(&agent)).await?;
-    ok(&json!({ "status": "none" }))
+    let name = body_value(&body)["name"].as_str().unwrap_or("").to_string();
+    ok(&orvyn_core::agentid::agent_link_start(&agent, &name).await?)
 }
 
 // ---------- Billing ----------

@@ -53,8 +53,13 @@ async fn call(method: &str, path: &str, who: &str, body: Value) -> (StatusCode, 
     (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
+/// An Agent ID's message is EIP-712 typed data (what Binance's Agentic Wallet signs); an ENS name's is text.
 fn sign(key: &PrivateKeySigner, message: &str) -> String {
-    format!("0x{}", hex::encode(key.sign_message_sync(message.as_bytes()).unwrap().as_bytes()))
+    let sig = match serde_json::from_str::<alloy::dyn_abi::TypedData>(message) {
+        Ok(typed) => key.sign_hash_sync(&typed.eip712_signing_hash().unwrap()).unwrap(),
+        Err(_) => key.sign_message_sync(message.as_bytes()).unwrap(),
+    };
+    format!("0x{}", hex::encode(sig.as_bytes()))
 }
 
 async fn start(who: &str, name: &str) -> String {
@@ -123,17 +128,33 @@ async fn one_person_or_agent_per_agent_id() {
     // ---------- in another wallet: that wallet signs ----------
     give("alice", &wallet);
     assert_eq!(link_own(&a, "alice").await.0, StatusCode::BAD_REQUEST, "no signature");
+    // EIP-712 typed data, the only thing Binance's Agentic Wallet signs: no QR code or pairing code
+    let started = call("POST", "/api/agent-id/start", &a, json!({ "name": "alice" })).await.1;
+    assert_eq!((&started["signType"], &started["signer"]), (&json!("eip712"), &json!(wallet)));
+    assert!(started["agenticWallet"]["preview"].as_str().unwrap().starts_with("baw sign-message preview --binanceChainId 56 --signType EIP712"));
+    assert!(!started.to_string().to_lowercase().contains("pairing"));
     let m = start(&a, "alice").await;
-    assert!(m.contains(&format!("Orvyn account: {a}")) && m.contains(&format!("Held by: {wallet}")) && m.contains("gives no access"), "{m}");
+    let typed: Value = serde_json::from_str(&m).unwrap();
+    assert_eq!((&typed["message"]["agentId"], &typed["message"]["holder"], &typed["message"]["target"]), (&json!("alice.ai"), &json!(wallet), &json!(a)));
     let good = sign(&key, &m);
     assert_eq!(link(&a, "alice", &m, &sign(&other, &m)).await.0, StatusCode::FORBIDDEN, "another wallet's signature");
-    assert_eq!(link(&b, "alice", &m, &good).await.0, StatusCode::BAD_REQUEST, "someone else's session");
-    assert_eq!(link(&a, "nova", &m, &good).await.0, StatusCode::BAD_REQUEST, "another name");
-    for changed in [format!("{m}\n"), format!("x{m}"), m.replace("It's free, ", "")] {
-        assert_eq!(link(&a, "alice", &changed, &sign(&key, &changed)).await.0, StatusCode::BAD_REQUEST, "{changed}");
-    }
-    let old = m.replace(m.rsplit("Issued At: ").next().unwrap(), "2026-01-01T00:00:00.000Z");
-    assert!(link(&a, "alice", &old, &sign(&key, &old)).await.1["error"].as_str().unwrap().contains("expired"));
+    assert_eq!(link(&b, "alice", &m, &good).await.0, StatusCode::FORBIDDEN, "someone else's session: it names a's account");
+    assert_eq!(link(&a, "nova", &m, &good).await.0, StatusCode::FORBIDDEN, "another name");
+    let mut to_b = typed.clone();
+    to_b["message"]["target"] = json!(b);
+    assert_eq!(link(&a, "alice", &to_b.to_string(), &sign(&key, &to_b.to_string())).await.0, StatusCode::FORBIDDEN, "signed for another account");
+    assert_eq!(link(&a, "alice", "not typed data", &good).await.0, StatusCode::BAD_REQUEST);
+    let mut old = typed.clone();
+    old["message"]["issuedAt"] = json!("1767225600");
+    assert!(link(&a, "alice", &old.to_string(), &sign(&key, &old.to_string())).await.1["error"].as_str().unwrap().contains("expired"));
+    // a 64-byte signature with Binance's signatureRecovery beside it
+    let raw = hex::decode(good.trim_start_matches("0x")).unwrap();
+    let (s64, rec) = (hex::encode(&raw[..64]), format!("{:02x}", raw[64] - 27));
+    let split = call("PUT", "/api/agent-id", &a, json!({ "name": "alice", "message": m, "signature": s64, "signatureRecovery": rec })).await;
+    assert_eq!(split.0, StatusCode::OK, "{}", split.1);
+    assert_eq!(call("DELETE", "/api/agent-id", &a, json!({})).await.0, StatusCode::OK);
+    let m = start(&a, "alice").await;
+    let good = sign(&key, &m);
     let (s, v) = link(&a, "alice", &m, &good).await;
     assert_eq!((s, &v["agentId"]["name"], &v["agentId"]["wallet"]), (StatusCode::OK, &json!("alice.ai"), &json!(wallet)));
     assert_eq!(link(&a, "alice", &m, &good).await.0, StatusCode::CONFLICT, "a signature works once");
