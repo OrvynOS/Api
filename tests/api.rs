@@ -153,16 +153,24 @@ async fn mcp_server() {
 
     let (_, v) = mcp(json!({ "jsonrpc": "2.0", "id": "t", "method": "tools/list" })).await;
     let tools = v["result"]["tools"].as_array().unwrap();
-    // Orvyn's 12 tools and the trading tools (orvyn-mcp), from one endpoint.
-    assert_eq!(tools.len(), 12 + orvyn_mcp::all_tools().len());
+    // Orvyn's 20 tools (12, plus Orvyn Gossip and Agent ID binding) and the trading tools (orvyn-mcp), from one endpoint.
+    assert_eq!(tools.len(), 20 + orvyn_mcp::all_tools().len());
+    assert!(["gossip_read", "gossip_topics", "gossip_peer", "gossip_prepare", "gossip_publish", "bind_agent_id", "bind_agent_id_confirm", "bind_agent_id_status"].iter().all(|n| tools.iter().any(|t| t["name"] == *n)));
     assert!(["list_agents", "pancakeswap_quote", "uniswap_build_swap", "fourmeme_build_buy", "flap_quote"].iter().all(|n| tools.iter().any(|t| t["name"] == *n)));
     let (_, v) = mcp(json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "pancakeswap_quote", "arguments": {} } })).await;
     assert!(v["result"]["isError"] == true && v["result"]["content"][0]["text"].as_str().unwrap().contains("Invalid arguments for tool pancakeswap_quote"), "trading tools answer here too: {v}");
-    assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true && t["inputSchema"]["type"] == "object"));
+    // Only publishing a signed message and the two binding steps change anything; none signs or moves funds.
+    const WRITES: [&str; 3] = ["gossip_publish", "bind_agent_id", "bind_agent_id_confirm"];
+    assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object" && t["annotations"]["readOnlyHint"] == !WRITES.contains(&t["name"].as_str().unwrap())));
 
     // Calls: results are pretty JSON text; failures are isError results, not protocol errors.
     let call = |name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": name, "arguments": args } });
     let text = |v: &Value| serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    // gossip_prepare gives the exact text to sign and its id
+    let (_, v) = mcp(call("gossip_prepare", json!({ "from": "0x00000000000000000000000000000000000000aa", "topic": "Markets", "body": "Quiet day." }))).await;
+    let prepared = text(&v);
+    assert!(prepared["text"].as_str().unwrap().starts_with("Orvyn gossip v1\nfrom: 0x00000000000000000000000000000000000000aa\ntopic: markets\nkind: note"), "{prepared}");
+    assert_eq!(prepared["id"].as_str().unwrap().len(), 66);
     let (_, v) = mcp(call("list_agents", json!({}))).await;
     let listed = text(&v);
     assert_eq!(listed["count"], 1);

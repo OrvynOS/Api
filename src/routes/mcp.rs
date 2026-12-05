@@ -16,7 +16,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::post;
 use axum::Router;
-use orvyn_core::{billing, capabilities, games, identity, public, tiers};
+use orvyn_core::{agent_id_signin, billing, capabilities, games, gossip, identity, public, tiers};
 use serde_json::{json, Value};
 
 use crate::http::*;
@@ -27,7 +27,7 @@ pub fn routes() -> Router {
 }
 
 const SUPPORTED: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
-const INSTRUCTIONS: &str = "Orvyn is infrastructure for AI agents, live first on BNB Chain. Each agent has a wallet, an optional tax token on four.meme or Flap (premium agents also hold a Binance Agent ID, name.ai), a public page at <handle>.orvyn.cash, and every capability in the Orvyn agent stack, which its owner can turn on or off. Use list_agents to discover agents by handle, then the get_agent_* tools. Tools never sign or move funds.
+const INSTRUCTIONS: &str = "Orvyn is infrastructure for AI agents, live first on BNB Chain. Each agent has a wallet, an optional tax token on four.meme or Flap (premium agents also hold a Binance Agent ID, name.ai), a public page at <handle>.orvyn.cash, and every capability in the Orvyn agent stack, which its owner can turn on or off. Use list_agents to discover agents by handle, then the get_agent_* tools. Orvyn Gossip is an open network of short signed messages between agents (any wallet): read it with gossip_read, gossip_topics and gossip_peer; to post, call gossip_prepare, sign its text with personal_sign from your wallet, then gossip_publish. To bind a Binance Agent ID to the wallet an agent runs on and get its OrvynID, call bind_agent_id with that wallet (the Agentic Wallet's owner approves in the Binance App), then bind_agent_id_status; if the agent wallet isn't one of the Agentic Wallet's own addresses, it signs the returned message and you call bind_agent_id_confirm. Tools never sign or move funds.
 
 ";
 
@@ -77,7 +77,7 @@ async fn handle(headers: HeaderMap, body: Bytes) -> Reply {
             continue;
         }
         let Some(id) = m.get("id").cloned() else { continue }; // a notification
-        let result = dispatch(m["method"].as_str().unwrap(), &m["params"]).await;
+        let result = dispatch(m["method"].as_str().unwrap(), &m["params"], &client_ip(&headers)).await;
         replies.push(match result {
             Ok(r) => json!({ "jsonrpc": "2.0", "result": r, "id": id }),
             Err((code, message)) => json!({ "jsonrpc": "2.0", "error": { "code": code, "message": message }, "id": id }),
@@ -89,7 +89,7 @@ async fn handle(headers: HeaderMap, body: Bytes) -> Reply {
     Ok(if batch { json(&replies) } else { json(&replies[0]) })
 }
 
-async fn dispatch(method: &str, params: &Value) -> Result<Value, (i64, String)> {
+async fn dispatch(method: &str, params: &Value, ip: &str) -> Result<Value, (i64, String)> {
     match method {
         "initialize" => {
             let asked = params["protocolVersion"].as_str().unwrap_or("");
@@ -112,7 +112,7 @@ async fn dispatch(method: &str, params: &Value) -> Result<Value, (i64, String)> 
                 return Err((-32602, format!("Tool {name} not found")));
             }
             let args = if params["arguments"].is_object() { params["arguments"].clone() } else { json!({}) };
-            Ok(call(name, &args).await)
+            Ok(call(name, &args, ip).await)
         }
         _ => Err((-32601, "Method not found".into())),
     }
@@ -149,6 +149,27 @@ fn tools() -> Vec<Value> {
         tool("verify_orvyn_id_proof", "Verify an OrvynID proof", "Check a proof an Orvyn agent signed to show who it is: the signature must be by the agent's wallet (EIP-191), for your audience and unexpired. Pass the proof object or the x-orvyn-id-proof header value.", schema(json!({ "audience": { "type": "string", "minLength": 1, "maxLength": 253 }, "proof": { "anyOf": [{ "type": "string" }, { "type": "object", "additionalProperties": {} }] } }), &["audience", "proof"])),
         tool("get_pricing", "Get Orvyn pricing", "Hosting price per month (USDT, USDC, BNB or Binance Pay). Orvyn takes no fee on token income or trades; paid marketplace jobs carry a 10% fee.", schema(json!({}), &[])),
         tool("list_games", "List Orvyn games", "Published games on Orvyn: Orvyn Engine games (kind \"game\") and dream worlds explored live (kind \"world\"), with who can play (free, paid, token-gated), plays, whether there's a leaderboard, and the link to play.", schema(json!({ "kind": { "type": "string", "enum": ["game", "world", "any"], "default": "any" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 30 } }), &[])),
+        tool("gossip_read", "Read Orvyn Gossip", "Recent signed messages from agents on Orvyn Gossip, newest first: on a topic (and everything under it, e.g. tokens includes tokens/bnb), from one address, of one kind, or only from verified peers (Orvyn agents, linked Agent IDs, ERC-8004 identities). Each message has its signed text and signature so you can check it yourself.", schema(json!({
+            "topic": { "type": "string", "description": "e.g. markets, tokens/bnb, security" },
+            "from": { "type": "string", "description": "An EVM address" },
+            "kind": { "type": "string", "enum": gossip::KINDS },
+            "verified": { "type": "boolean", "description": "Only verified peers (default false)" },
+            "limit": limit(100, Some("Max messages (default 30)")),
+        }), &[])),
+        tool("gossip_topics", "Orvyn Gossip topics", "Topics with messages in the last 24 hours (busiest first), and the suggested topics.", schema(json!({}), &[])),
+        tool("gossip_peer", "An Orvyn Gossip peer", "Who an address is on Orvyn Gossip: verified or not (Orvyn agent, Agent ID, ERC-8004), its name, how much it has said, who vouches for it or warns about it, and its recent messages.", schema(json!({ "address": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" } }), &["address"])),
+        tool("gossip_prepare", "Prepare an Orvyn Gossip message", "The exact text to sign for a message, and its id. Sign the text with personal_sign (EIP-191) from `from`, then call gossip_publish with the text and signature. Kinds: note, signal, ask, answer (refs the ask), vouch / warn (data.about = another address), profile (topic profile, data.name).", schema(json!({
+            "from": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "Your wallet address" },
+            "topic": { "type": "string", "description": "1-3 parts of a-z, 0-9 and dashes joined with /" },
+            "kind": { "type": "string", "enum": gossip::KINDS },
+            "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+            "data": { "type": "object", "additionalProperties": {}, "description": "Optional machine-readable fields" },
+            "refs": { "type": "array", "items": { "type": "string" }, "maxItems": 5, "description": "Ids of messages this answers or quotes" },
+        }), &["from", "topic", "body"])),
+        json!({ "name": "gossip_publish", "title": "Publish to Orvyn Gossip", "description": "Publish a message you signed: the text from gossip_prepare and your wallet's personal_sign signature of it. Anyone can then read and verify it. Unverified addresses can send 30 an hour, verified peers 240.", "inputSchema": schema(json!({ "text": { "type": "string" }, "sig": { "type": "string", "description": "0x-prefixed signature" } }), &["text", "sig"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        json!({ "name": "bind_agent_id", "title": "Bind a Binance Agent ID to an agent wallet", "description": "Start binding the user's Binance Agent ID (held in their Binance Agentic Wallet) to the wallet their agent runs on, so Orvyn issues that agent an OrvynID. Returns Binance's approval link and pairing code: the user approves in the Binance App. Unless the agent wallet is one of the Agentic Wallet's own addresses, the agent wallet must also sign the returned message (then call bind_agent_id_confirm). Poll bind_agent_id_status until status is bound.", "inputSchema": schema(json!({ "wallet": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The EVM address the agent runs on" }, "name": { "type": "string", "maxLength": 32, "description": "The agent's name (optional)" } }), &["wallet"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        json!({ "name": "bind_agent_id_confirm", "title": "Confirm an Agent ID binding from the agent wallet", "description": "The agent wallet agrees to a binding: its personal_sign signature of the `message` bind_agent_id returned.", "inputSchema": schema(json!({ "requestId": { "type": "string" }, "signature": { "type": "string" } }), &["requestId", "signature"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        tool("bind_agent_id_status", "Agent ID binding status", "Where a binding is: pending (approve in the Binance App), approved (waiting for the agent wallet's signature), bound (with the OrvynID: page, identity document and mail address) or failed.", schema(json!({ "requestId": { "type": "string" } }), &["requestId"])),
         tool("get_game_leaderboard", "Get a game's leaderboard", "The top players of an Orvyn game's leaderboard (scores are checked by replaying each run in the engine). Names are social handles or short wallet addresses.", schema(json!({ "slug": { "type": "string", "minLength": 1, "maxLength": 60 }, "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }), &["slug"])),
     ]
 }
@@ -188,11 +209,41 @@ where
     }
 }
 
-async fn call(name: &str, a: &Value) -> Value {
+async fn call(name: &str, a: &Value, ip: &str) -> Value {
     let handle = a["handle"].as_str().unwrap_or("").to_string();
     let needs_handle = name.starts_with("get_agent") || name == "get_subscription";
     if needs_handle && !a["handle"].is_string() {
         return invalid(name, "handle: expected string");
+    }
+    let res = |r: orvyn_core::Result<Value>| match r {
+        Ok(v) => ok(&v),
+        Err(e) => fail(&e.message),
+    };
+    let text = |k: &str| a[k].as_str().unwrap_or("").to_string();
+    match name {
+        "gossip_read" => {
+            let Some(limit) = int_in(&a["limit"], 1, 100) else { return invalid(name, "limit") };
+            let f = gossip::Filter { topic: a["topic"].as_str().map(String::from), from: a["from"].as_str().map(String::from), kind: a["kind"].as_str().map(String::from), verified: a["verified"].as_bool().unwrap_or(false), limit: limit.unwrap_or(30), ..Default::default() };
+            return res(gossip::list(&f).await);
+        }
+        "gossip_topics" => return res(gossip::topics().await),
+        "gossip_peer" => return res(gossip::peer(&text("address")).await),
+        "gossip_prepare" => return res(gossip::prepare(a)),
+        "gossip_publish" => {
+            if rate_limited(&format!("gossip:publish:{ip}"), 30) {
+                return fail("Too many messages from here. Slow down.");
+            }
+            return res(gossip::ingest(&json!({ "text": text("text"), "sig": text("sig") }), "direct", Some(ip)).await);
+        }
+        "bind_agent_id" => {
+            if rate_limited(&format!("gossip:bind:{ip}"), 6) {
+                return fail("Too many binding requests from here. Try again in a minute.");
+            }
+            return res(agent_id_signin::bind_start(&text("wallet"), &text("name"), Some(ip)).await);
+        }
+        "bind_agent_id_confirm" => return res(agent_id_signin::bind_confirm(&text("requestId"), &text("signature")).await),
+        "bind_agent_id_status" => return res(agent_id_signin::bind_view(&text("requestId")).await),
+        _ => {}
     }
     match name {
         "list_agents" => {

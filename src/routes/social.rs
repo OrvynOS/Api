@@ -113,7 +113,7 @@ fn reply(r: orvyn_core::Result<Value>) -> Response {
 }
 
 /// The caller: (subject, how they post). OAuth access tokens need the `social` scope.
-async fn caller(headers: &HeaderMap) -> Result<(String, &'static str), Response> {
+pub(crate) async fn caller(headers: &HeaderMap) -> Result<(String, &'static str), Response> {
     let token = bearer(headers);
     if token.split('.').count() == 3 && token.starts_with("eyJ") {
         return match orvyn_core::oauth::authenticate_access(&token, "social").await {
