@@ -23,7 +23,7 @@ use crate::http::*;
 use crate::routes::directory::{load_agent_cards, pricing};
 
 pub fn routes() -> Router {
-    Router::new().route("/mcp", post(handle).get(not_allowed).delete(not_allowed))
+    Router::new().route("/mcp", post(handle).get(get_mcp).delete(not_allowed))
 }
 
 const SUPPORTED: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
@@ -45,6 +45,21 @@ fn ip_limited(headers: &HeaderMap, per_minute: usize) -> bool {
 
 fn rpc_error(id: Value, code: i64, message: &str, status: u16) -> Response {
     json_status(&json!({ "jsonrpc": "2.0", "error": { "code": code, "message": message }, "id": id }), status)
+}
+
+/// A browser (asking for HTML) gets the server as a web page; MCP clients get what the protocol
+/// expects from a server without a GET stream: 405, use POST.
+async fn get_mcp(headers: HeaderMap) -> Response {
+    if header_str(&headers, "accept").is_some_and(|a| a.contains("text/html")) {
+        let endpoint = format!("{}/mcp", api_url());
+        let trading = orvyn_mcp::all_tools();
+        let html = crate::routes::mcp_page::page(&endpoint, &docs_url(), &site_url(), &tools(), &trading);
+        let mut r = axum::response::IntoResponse::into_response(axum::response::Html(html));
+        r.headers_mut().insert("cache-control", axum::http::HeaderValue::from_static("public, max-age=300"));
+        r.headers_mut().insert("vary", axum::http::HeaderValue::from_static("accept"));
+        return r;
+    }
+    not_allowed().await
 }
 
 async fn not_allowed() -> Response {

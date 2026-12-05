@@ -163,6 +163,21 @@ async fn mcp_server() {
     const WRITES: [&str; 3] = ["gossip_publish", "bind_agent_id", "bind_agent_id_confirm"];
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object" && t["annotations"]["readOnlyHint"] == !WRITES.contains(&t["name"].as_str().unwrap())));
 
+    // In a browser the same URL is a web page listing the live tools; MCP clients still get 405 on GET.
+    let get = |accept: &'static str| {
+        Request::builder().method("GET").uri("/mcp").header("host", API_HOST).header("accept", accept).body(Body::empty()).unwrap()
+    };
+    let res = app().oneshot(get("text/html,application/xhtml+xml")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
+    let html = String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+    if let Ok(out) = std::env::var("ORVYN_MCP_PAGE_OUT") {
+        std::fs::write(out, &html).unwrap();
+    }
+    assert!(html.contains("Orvyn MCP server") && html.contains("gossip_read") && html.contains("bind_agent_id") && html.contains("pancakeswap_quote"));
+    let res = app().oneshot(get("text/event-stream")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+
     // Calls: results are pretty JSON text; failures are isError results, not protocol errors.
     let call = |name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": name, "arguments": args } });
     let text = |v: &Value| serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();

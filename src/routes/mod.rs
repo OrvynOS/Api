@@ -10,6 +10,7 @@ pub mod gossip;
 pub mod inference;
 pub mod market;
 pub mod mcp;
+pub mod mcp_page;
 pub mod network;
 pub mod oauth;
 pub mod platform;
