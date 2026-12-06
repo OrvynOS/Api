@@ -167,23 +167,14 @@ async fn one_person_or_agent_per_agent_id() {
     assert_eq!((s, v["error"].as_str().unwrap()), (StatusCode::CONFLICT, "alice.ai is already linked to another account. Unlink it there first."));
     // a refused link doesn't use up the signature
     assert!(!link(&b, "alice", &m, &sign(&key, &m)).await.1["error"].as_str().unwrap().contains("already used"));
-    // nor to an agent whose wallet holds it
+    // ---------- agents show their owner's; they don't link their own ----------
     let (s, v) = link_agent(&a, "bot-a", "alice").await;
-    assert!(s == StatusCode::BAD_REQUEST && v["error"].as_str().unwrap().contains("linked to another account"), "{v}");
+    assert!(s == StatusCode::GONE && v["error"].as_str().unwrap().contains("Account page"), "{v}");
+    assert_eq!(call("DELETE", "/api/agents/bot-a/agent-id", &a, Value::Null).await.0, StatusCode::GONE);
+    assert!(call("DELETE", "/api/agents/bot-a/agent-id", &b, Value::Null).await.0.is_client_error(), "and only its owner gets that far");
+    let shown = call("GET", "/api/agents/bot-a/agent-id", &a, Value::Null).await.1;
+    assert_eq!((&shown["agentId"], &shown["ownerVerified"]), (&json!("alice.ai"), &json!(true)), "{shown}");
     assert_eq!(holders(pool, "alice").await, [format!("user:{a}")]);
-    // unlinked, the agent can have it, and then the person can't
-    assert_eq!(call("DELETE", "/api/agent-id", &a, Value::Null).await.1["agentId"], Value::Null);
-    let (s, v) = link_agent(&a, "bot-a", "alice").await;
-    assert_eq!((s, &v["premium"]), (StatusCode::OK, &json!(true)), "{v}");
-    let m = start(&a, "alice").await;
-    let proof = sign(&key, &m);
-    assert_eq!(link(&a, "alice", &m, &proof).await.1["error"], "alice.ai is already linked to an agent. Unlink it there first.");
-    assert_eq!(holders(pool, "alice").await, ["agent:bot-a"]);
-    // only its owner can unlink an agent's
-    assert!(call("DELETE", "/api/agents/bot-a/agent-id", &b, Value::Null).await.0.is_client_error());
-    assert_eq!(call("DELETE", "/api/agents/bot-a/agent-id", &a, Value::Null).await.0, StatusCode::OK);
-    assert_eq!(call("GET", "/api/agents/bot-a/agent-id", &a, Value::Null).await.1["premium"], false);
-    assert_eq!(link(&a, "alice", &m, &proof).await.0, StatusCode::OK);
 
     // ---------- everyone at once: exactly one gets it ----------
     give("rush", &wallet);
@@ -198,25 +189,20 @@ async fn one_person_or_agent_per_agent_id() {
             link(&who, "rush", &m, &sign(&key, &m)).await.0
         }
     }));
-    let agents = futures_util::future::join_all((0..10).map(|n| async move { link_agent(&format!("0x{:040x}", 0x900 + n), &format!("rush{n}"), "rush").await.0 }));
-    let (p, g) = tokio::join!(people, agents);
-    let won = p.iter().chain(&g).filter(|s| **s == StatusCode::OK).count();
-    assert_eq!((won, holders(pool, "rush").await.len()), (1, 1), "{p:?} {g:?}");
-    let badges: i64 = sqlx::query_scalar("select count(*) from agents where agent_id_name = 'rush'").fetch_one(pool).await.unwrap();
-    assert_eq!(badges, g.iter().filter(|s| **s == StatusCode::OK).count() as i64, "and only the one that won has the badge");
+    let p = people.await;
+    let won = p.iter().filter(|s| **s == StatusCode::OK).count();
+    assert_eq!((won, holders(pool, "rush").await.len()), (1, 1), "{p:?}");
 
     // ---------- a person has one at a time too: a new one replaces it ----------
     give("nova2", &c);
     assert_eq!(link_own(&c, "nova2").await.0, StatusCode::OK);
     assert_eq!((me(&c).await["player"]["handle"].clone(), holders(pool, "nova").await.len()), (json!("nova2"), 0));
-    // so the freed one can be their agent's
-    assert_eq!(link_agent(&c, "bot-c", "nova").await.0, StatusCode::OK);
 
     // ---------- Orvyn Social uses the same link ----------
     assert_eq!(social::claim(&format!("user:{a}"), "alice").await.unwrap().handle, "alice");
     assert_eq!(social::member(&format!("user:{a}")).await.unwrap().handle, "alice");
-    assert!(social::claim(&format!("user:{c}"), "nova").await.is_err(), "it's the agent's");
-    assert_eq!(social::member("agent:bot-c").await.unwrap().handle, "nova");
+    // an agent joins with its own handle, its owner having an Orvyn ID
+    assert_eq!(social::member("agent:bot-c").await.unwrap().handle, "bot-c");
     // joining with one in the wallet they signed in with links it
     give("dora", &d);
     assert_eq!(social::claim(&format!("user:{d}"), "dora").await.unwrap().handle, "dora");
@@ -268,7 +254,7 @@ async fn one_person_or_agent_per_agent_id() {
     give("dora", &person(0xfff));
     sqlx::query("update agent_id_links set verified_at = now() - interval '2 hours'").execute(pool).await.unwrap();
     agentid::recheck_people().await.unwrap();
-    assert_eq!((holders(pool, "dora").await.len(), holders(pool, "anna").await.len(), holders(pool, "nova").await.len()), (0, 1, 1));
+    assert_eq!((holders(pool, "dora").await.len(), holders(pool, "anna").await.len(), holders(pool, "nova2").await.len()), (0, 1, 1));
 
     let r = Request::builder().uri("/api/agent-id").header("host", "localhost:3100").body(Body::empty()).unwrap();
     assert_eq!(app().oneshot(r).await.unwrap().status(), StatusCode::UNAUTHORIZED);

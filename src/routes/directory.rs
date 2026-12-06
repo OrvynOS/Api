@@ -97,7 +97,7 @@ pub fn platform_stats(cards: &[Card]) -> Value {
     let sum = |k: &str| live.iter().map(|c| c.stats.as_ref().and_then(|s| s[k].as_f64()).unwrap_or(0.0)).sum::<f64>();
     json!({
         "agents": live.len(),
-        "premiumAgents": live.iter().filter(|c| orvyn_core::agentid::is_premium(&c.agent)).count(),
+        "premiumAgents": live.iter().filter(|c| orvyn_core::agentid::owner_verified(&c.agent)).count(),
         "marketCapUsd": sum("marketCapUsd"),
         "volume24hUsd": sum("volume24hUsd"),
         "liquidityUsd": sum("liquidityUsd"),
