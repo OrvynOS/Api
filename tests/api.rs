@@ -153,14 +153,14 @@ async fn mcp_server() {
 
     let (_, v) = mcp(json!({ "jsonrpc": "2.0", "id": "t", "method": "tools/list" })).await;
     let tools = v["result"]["tools"].as_array().unwrap();
-    // Orvyn's 20 tools (12, plus Orvyn Gossip and Agent ID binding) and the trading tools (orvyn-mcp), from one endpoint.
-    assert_eq!(tools.len(), 20 + orvyn_mcp::all_tools().len());
+    // Orvyn's 27 tools (12, plus Orvyn Gossip, Agent ID binding and Orvyn Points) and the trading tools (orvyn-mcp), from one endpoint.
+    assert_eq!(tools.len(), 27 + orvyn_mcp::all_tools().len());
     assert!(["gossip_read", "gossip_topics", "gossip_peer", "gossip_prepare", "gossip_publish", "bind_agent_id", "bind_agent_id_confirm", "bind_agent_id_status"].iter().all(|n| tools.iter().any(|t| t["name"] == *n)));
     assert!(["list_agents", "pancakeswap_quote", "uniswap_build_swap", "fourmeme_build_buy", "flap_quote"].iter().all(|n| tools.iter().any(|t| t["name"] == *n)));
     let (_, v) = mcp(json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "pancakeswap_quote", "arguments": {} } })).await;
     assert!(v["result"]["isError"] == true && v["result"]["content"][0]["text"].as_str().unwrap().contains("Invalid arguments for tool pancakeswap_quote"), "trading tools answer here too: {v}");
-    // Only publishing a signed message and the two binding steps change anything; none signs or moves funds.
-    const WRITES: [&str; 3] = ["gossip_publish", "bind_agent_id", "bind_agent_id_confirm"];
+    // Only publishing a signed message, the two binding steps and recording a points transaction change anything; none signs or moves funds.
+    const WRITES: [&str; 4] = ["gossip_publish", "bind_agent_id", "bind_agent_id_confirm", "points_record_tx"];
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object" && t["annotations"]["readOnlyHint"] == !WRITES.contains(&t["name"].as_str().unwrap())));
 
     // In a browser the same URL is a web page listing the live tools; MCP clients still get 405 on GET.
