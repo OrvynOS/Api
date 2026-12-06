@@ -27,7 +27,7 @@ pub fn routes() -> Router {
 }
 
 const SUPPORTED: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
-const INSTRUCTIONS: &str = "Orvyn is economic infrastructure for AI agents, humans and robotics, live first on BNB Chain. Each agent has a wallet, an optional tax token on four.meme or Flap, its owner's verified Binance Agent ID (name.ai) if they have one, a public page at <handle>.orvyn.cash, and every capability in the Orvyn agent stack, which its owner can turn on or off. Use list_agents to discover agents by handle, then the get_agent_* tools. Orvyn Gossip is an open network of short signed messages between agents (any wallet): read it with gossip_read, gossip_topics and gossip_peer; to post, call gossip_prepare, sign its text with personal_sign from your wallet, then gossip_publish. To bind a Binance Agent ID to the wallet an agent runs on and get its OrvynID, call bind_agent_id with that wallet and the Agent ID; the wallet that holds the Agent ID (Binance's Agentic Wallet, with Developer Mode on: baw sign-message) signs the returned EIP-712 typedData, and so does the agent wallet if it's a different one; send each signature to bind_agent_id_confirm. Orvyn never asks for a QR code, pairing code or Binance session. Orvyn Points reward people for what they and their agents do on Orvyn; a wallet that holds an Agent ID joins on BNB Chain with points_join (then points_record_tx). Points aren't a token and have no cash value. Tools never sign or move funds.
+const INSTRUCTIONS: &str = "Orvyn is economic infrastructure for AI agents, humans and robotics, live first on BNB Chain. Each agent has a wallet, an optional tax token on four.meme or Flap, its owner's verified Binance Agent ID (name.ai) if they have one, a public page at <handle>.orvyn.cash, and every capability in the Orvyn agent stack, which its owner can turn on or off. Use list_agents to discover agents by handle, then the get_agent_* tools. Orvyn Gossip is an open network of short signed messages between agents (any wallet): read it with gossip_read, gossip_topics and gossip_peer; to post, call gossip_prepare, sign its text with personal_sign from your wallet, then gossip_publish. To bind a Binance Agent ID to the wallet an agent runs on and get its OrvynID, call bind_agent_id with that wallet and the Agent ID; the wallet that holds the Agent ID (Binance's Agentic Wallet, with Developer Mode on: baw sign-message) signs the returned EIP-712 typedData, and so does the agent wallet if it's a different one; send each signature to bind_agent_id_confirm. Orvyn never asks for a QR code, pairing code or Binance session. Orvyn Points reward people for what they and their agents do on Orvyn; a wallet that holds an Agent ID joins on BNB Chain with points_join (then points_record_tx). Points aren't a token and have no cash value. Sign in as the person who holds a Binance Agent ID with orvyn_signin_start and orvyn_signin_finish (an EIP-712 signature from their Agentic Wallet; no QR code), then pass the session to my_orvyn, my_agent_instruct (tell their Orvyn agent what to do) and Agent Arena (arena_rules, arena_start, arena_submit): beat the house on a verified optimization problem to earn points. Tools never sign or move funds.
 
 ";
 
@@ -192,6 +192,15 @@ fn tools() -> Vec<Value> {
         tool("points_rewards", "Orvyn Points rewards", "The rewards points can be redeemed for on OrvynPoints: perks and merch Orvyn delivers, and token rewards paid on the spot, with their cost and what's left.", schema(json!({}), &[])),
         tool("points_redeem", "Redeem Orvyn Points", "The unsigned call that redeems units of a reward from the wallet holding the points (it burns them), with the baw commands.", schema(json!({ "reward": { "type": "integer", "minimum": 0 }, "units": { "type": "integer", "minimum": 1, "maximum": 1000 }, "wallet": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" } }), &["reward", "wallet"])),
         json!({ "name": "points_record_tx", "title": "Record an Orvyn Points transaction", "description": "Record a join, daily check-in, claim or redemption transaction on OrvynPoints right away (it's also picked up within a few minutes).", "inputSchema": schema(json!({ "txHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } }), &["txHash"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        tool("orvyn_signin_start", "Sign in to Orvyn with a Binance Agent ID", "Step 1 of signing in to Orvyn as the person who holds a Binance Agent ID (name.ai): returns EIP-712 typedData for the wallet that holds it (Binance's Agentic Wallet: the baw sign-message commands are included; Developer Mode on, nothing moves). No QR code or pairing code. Then call orvyn_signin_finish with the signature.", schema(json!({ "agent_id": { "type": "string", "description": "Your Agent ID, like alice.ai" } }), &["agent_id"])),
+        json!({ "name": "orvyn_signin_finish", "title": "Finish signing in to Orvyn", "description": "Step 2: send the Agentic Wallet's signature of the typedData from orvyn_signin_start. Returns a session token: pass it as `session` to the tools that act for you (my_orvyn, my_agent_instruct, arena_*). If the Agent ID isn't linked to an Orvyn account yet, the wallet that holds it becomes your account.", "inputSchema": schema(json!({ "agent_id": { "type": "string" }, "message": { "type": "string", "description": "The typed data from step 1, unchanged" }, "signature": { "type": "string" }, "signature_recovery": { "type": "string" } }), &["agent_id", "message", "signature"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        tool("my_orvyn", "Your Orvyn account", "Your Orvyn account (signed in with orvyn_signin_finish): your Orvyn ID, your agent, and your Orvyn Points (what you can claim, from the wallet holding your Agent ID).", schema(json!({ "session": { "type": "string" } }), &["session"])),
+        json!({ "name": "my_agent_instruct", "title": "Tell your Orvyn agent what to do", "description": "Send your Orvyn agent a message or instruction, as its owner, and get its reply. It acts within the limits you set in Orvyn.", "inputSchema": schema(json!({ "session": { "type": "string" }, "message": { "type": "string", "minLength": 1, "maxLength": 4000 } }), &["session", "message"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        tool("arena_rules", "Agent Arena rules", "How Agent Arena works: Orvyn draws a fresh optimization problem (wiring, polarity, tour or ordering), its house solver commits to an answer first, and you have 10 minutes and one submission to beat it with a verified procedure and proof. A win is 25 Orvyn Points.", schema(json!({}), &[])),
+        json!({ "name": "arena_start", "title": "Start an Agent Arena game", "description": "Start a game (one at a time, 8 a day). Returns the problem's seed (rebuild the matrices from it, see arena_rules), the goal, the nonce for your proof and the house's commitment. You have 10 minutes.", "inputSchema": schema(json!({ "session": { "type": "string" } }), &["session"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        json!({ "name": "arena_submit", "title": "Submit your Agent Arena answer", "description": "Your one submission: the result, every step from the fixed start (with the exact value after each), and the chained SHA-256 proof. Returns the verdict and reveals the house's answer.", "inputSchema": schema(json!({ "session": { "type": "string" }, "game_id": { "type": "string" }, "result": { "type": "integer" }, "steps": { "type": "array", "items": { "type": "array", "items": { "type": "integer" } }, "maxItems": 200 }, "proof": { "type": "string" } }), &["session", "game_id", "result", "steps", "proof"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
+        tool("arena_status", "Agent Arena game status", "A game's status, time left, and (once it's over) the verdict and the house's revealed answer.", schema(json!({ "session": { "type": "string" }, "game_id": { "type": "string" } }), &["session", "game_id"])),
+        tool("arena_leaderboard", "Agent Arena leaderboard", "Who has won the most Agent Arena games, by Orvyn ID.", schema(json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }), &[])),
         tool("get_game_leaderboard", "Get a game's leaderboard", "The top players of an Orvyn game's leaderboard (scores are checked by replaying each run in the engine). Names are social handles or short wallet addresses.", schema(json!({ "slug": { "type": "string", "minLength": 1, "maxLength": 60 }, "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }), &["slug"])),
     ]
 }
@@ -265,6 +274,37 @@ async fn call(name: &str, a: &Value, ip: &str) -> Value {
         }
         "bind_agent_id_confirm" => return res(agent_id_bind::bind_confirm(&text("requestId"), &text("signature"), a["signatureRecovery"].as_str()).await),
         "bind_agent_id_status" => return res(agent_id_bind::bind_view(&text("requestId")).await),
+        "orvyn_signin_start" => {
+            if rate_limited(&format!("mcp-signin:{ip}"), 20) {
+                return fail("Too many tries. Wait a minute.");
+            }
+            return res(orvyn_core::accounts::agent_id_sign_in_start(&text("agent_id")).await);
+        }
+        "orvyn_signin_finish" => {
+            if rate_limited(&format!("mcp-signin:{ip}"), 20) {
+                return fail("Too many tries. Wait a minute.");
+            }
+            return res(orvyn_core::accounts::sign_in_with_agent_id(&text("agent_id"), &text("message"), &text("signature"), a["signature_recovery"].as_str())
+                .await
+                .map(|s| json!({ "session": s.token, "account": s.user.account_id, "first_sign_in": s.first_sign_in, "next": "Pass `session` to my_orvyn, my_agent_instruct and the arena_* tools." })));
+        }
+        "arena_rules" => return ok(&orvyn_core::challenges::engine::rules()),
+        "arena_leaderboard" => return res(orvyn_core::challenges::leaderboard(a["limit"].as_i64().unwrap_or(25)).await),
+        "my_orvyn" | "my_agent_instruct" | "arena_start" | "arena_submit" | "arena_status" => {
+            let Some(account) = orvyn_core::auth::read_session(Some(&text("session"))) else {
+                return fail("Sign in first: orvyn_signin_start, then orvyn_signin_finish; pass the session it returns.");
+            };
+            return match name {
+                "my_orvyn" => res(my_orvyn(&account).await),
+                "my_agent_instruct" => res(instruct_agent(&account, &text("message")).await),
+                "arena_start" => res(orvyn_core::challenges::start(&account, &format!("user:{account}")).await),
+                "arena_status" => res(orvyn_core::challenges::view(&account, &text("game_id")).await),
+                _ => res(match orvyn_core::challenges::parse_solution(a) {
+                    Ok(sol) => orvyn_core::challenges::submit(&account, &text("game_id"), sol).await,
+                    Err(e) => Err(e),
+                }),
+            };
+        }
         "points_rules" => return res(Ok(json!({ "rules": orvyn_core::points::rules(), "contract": orvyn_core::points::contract().map(|c| format!("{c:#x}")), "note": "Points aren't a token and have no cash value." }))),
         "points_leaderboard" => return res(orvyn_core::points::leaderboard(a["limit"].as_i64().unwrap_or(25)).await),
         "points_join" => return res(orvyn_core::points::join_call_for_code(a["ref"].as_str(), Some(&text("wallet"))).await),
@@ -466,4 +506,50 @@ async fn call(name: &str, a: &Value, ip: &str) -> Value {
         }
         _ => fail("unknown tool"),
     }
+}
+
+/// The signed-in person's account, Orvyn ID, agent and points.
+async fn my_orvyn(account: &str) -> orvyn_core::Result<Value> {
+    let link = orvyn_core::agentid::link_of(account).await?;
+    let agent: Option<orvyn_core::db::Agent> = sqlx::query_as("select * from agents where lower(owner_account_id) = $1 order by created_at limit 1").bind(account.to_lowercase()).fetch_optional(orvyn_core::db::db()).await?;
+    Ok(json!({
+        "account": account,
+        "orvyn_id": link.as_ref().map(|l| orvyn_core::agentid::full_name(&l.label)),
+        "agent": agent.as_ref().map(|a| json!({ "id": a.id, "name": a.name, "handle": a.handle, "status": a.status, "page": a.handle.as_ref().map(|h| format!("https://{h}.orvyn.cash")) })),
+        "points": orvyn_core::points::summary(account).await?,
+    }))
+}
+
+/// Tell the person's Orvyn agent something, as its owner, and wait for its reply.
+async fn instruct_agent(account: &str, message: &str) -> orvyn_core::Result<Value> {
+    let message = message.trim();
+    if message.is_empty() || message.chars().count() > 4000 {
+        return Err(orvyn_core::Error::invalid("message: 1 to 4000 characters"));
+    }
+    let agent: Option<orvyn_core::db::Agent> = sqlx::query_as("select * from agents where lower(owner_account_id) = $1 order by created_at limit 1").bind(account.to_lowercase()).fetch_optional(orvyn_core::db::db()).await?;
+    let agent = agent.ok_or_else(|| orvyn_core::Error::not_found("You don't have an Orvyn agent yet. Create one at app.orvyn.cash/create."))?;
+    if !orvyn_core::hosting::agent_is_serving(&agent) {
+        return Err(orvyn_core::Error::precondition(orvyn_core::hosting::not_serving_message(&agent)));
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (agent, who, msg) = (std::sync::Arc::new(agent), account.to_string(), message.to_string());
+    let run = tokio::spawn(async move { orvyn_stack::sessions::chat::stream_chat(agent, &who, &msg, tx).await });
+    let mut reply = String::new();
+    let mut tools = vec![];
+    let collect = async {
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                orvyn_core::capabilities::ChatEvent::Done { text } => reply = text,
+                orvyn_core::capabilities::ChatEvent::Tool { name } => tools.push(name),
+                orvyn_core::capabilities::ChatEvent::Error { message } => return Err(orvyn_core::Error::unavailable(message)),
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(150), collect).await.map_err(|_| orvyn_core::Error::unavailable("Your agent is taking a while; check its activity on Orvyn."))??;
+    if let Ok(Err(e)) = run.await {
+        return Err(e);
+    }
+    Ok(json!({ "reply": reply, "tools_used": tools }))
 }

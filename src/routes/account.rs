@@ -21,6 +21,8 @@ pub fn routes() -> Router {
         .route("/api/auth/mobile/code", post(mobile_code))
         .route("/api/auth/mobile/token", post(mobile_token))
         .route("/api/auth/privy", post(privy))
+        .route("/api/auth/agent-id/start", post(agent_id_sign_in_start))
+        .route("/api/auth/agent-id", post(agent_id_sign_in))
         .route("/api/me", get(me))
         .route("/api/money/send", post(money_send))
         .route("/api/earn", get(earn))
@@ -123,6 +125,32 @@ async fn privy(headers: HeaderMap, body: Bytes) -> Reply {
             Ok(set_cookie(json(&body), &session_cookie(Some(&s.token))))
         }
         Err(e) if e.kind == orvyn_core::error::Kind::Unauthorized || e.kind == orvyn_core::error::Kind::Invalid => err(e.message, 401),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Sign in with a Binance Agent ID: the typed data its wallet signs.
+async fn agent_id_sign_in_start(headers: HeaderMap, body: Bytes) -> Reply {
+    if rate_limited(&format!("agent-id-signin:{}", client_ip(&headers)), 30) {
+        return err("Too many sign-in attempts; try again in a minute.", 429);
+    }
+    ok(&orvyn_core::accounts::agent_id_sign_in_start(body_value(&body)["agentId"].as_str().unwrap_or("")).await?)
+}
+
+/// Sign in with a Binance Agent ID: its wallet's signature of that typed data.
+async fn agent_id_sign_in(headers: HeaderMap, body: Bytes) -> Reply {
+    if rate_limited(&format!("agent-id-signin:{}", client_ip(&headers)), 30) {
+        return err("Too many sign-in attempts; try again in a minute.", 429);
+    }
+    let b = body_value(&body);
+    let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
+    match orvyn_core::accounts::sign_in_with_agent_id(&s("agentId"), &s("message"), &s("signature"), b["signatureRecovery"].as_str()).await {
+        Ok(si) => {
+            let me = orvyn_core::accounts::user_view(Some(&si.user), &si.user.account_id);
+            let out = json!({ "accountId": si.user.account_id, "token": si.token, "firstSignIn": si.first_sign_in, "me": me });
+            Ok(set_cookie(json(&out), &session_cookie(Some(&si.token))))
+        }
+        Err(e) if matches!(e.kind, orvyn_core::error::Kind::Unauthorized | orvyn_core::error::Kind::Invalid | orvyn_core::error::Kind::Conflict) => err(e.message, if e.kind == orvyn_core::error::Kind::Conflict { 409 } else { 401 }),
         Err(e) => Err(e.into()),
     }
 }

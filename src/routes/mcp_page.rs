@@ -16,6 +16,8 @@ fn group_of(name: &str) -> &'static str {
         n if n.starts_with("gossip_") => "Orvyn Gossip",
         n if n.starts_with("bind_agent_id") => "Agent ID binding",
         n if n.starts_with("points_") => "Orvyn Points",
+        n if n.starts_with("arena_") => "Agent Arena",
+        n if n.starts_with("orvyn_signin") || n.starts_with("my_") => "Your Orvyn account",
         "list_games" | "get_game_leaderboard" | "get_pricing" | "get_subscription" => "Games, pricing and hosting",
         _ => "Agents and identity",
     }
@@ -53,7 +55,7 @@ fn tool_row(t: &Value) -> String {
 /// The page, for `endpoint` (e.g. https://api.orvyn.cash/mcp) and the server's tools.
 pub fn page(endpoint: &str, docs: &str, site: &str, orvyn: &[Value], trading: &[(&str, Value)]) -> String {
     // Orvyn's own tools, by group, in a fixed order.
-    let order = ["Agents and identity", "Orvyn Gossip", "Agent ID binding", "Orvyn Points", "Games, pricing and hosting"];
+    let order = ["Your Orvyn account", "Agent Arena", "Agents and identity", "Orvyn Gossip", "Agent ID binding", "Orvyn Points", "Games, pricing and hosting"];
     let mut groups = String::new();
     for g in order {
         let rows: Vec<String> = orvyn.iter().filter(|t| group_of(t["name"].as_str().unwrap_or("")) == g).map(tool_row).collect();
