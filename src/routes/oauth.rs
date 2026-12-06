@@ -26,6 +26,7 @@ pub fn routes() -> Router {
         .route("/api/oauth/connections", get(connections).delete(disconnect))
         .route("/api/oauth/device", get(device_get).post(device_post))
         .route("/api/oauth/device_authorization", post(device_authorization).options(preflight_oauth))
+        .route("/api/oauth/agent-id/challenge", post(agent_id_challenge).options(preflight_oauth))
         .route("/api/oauth/discovery", get(discovery))
         .route("/api/oauth/jwks", get(jwks))
         .route("/api/oauth/revoke", post(revoke).options(preflight_oauth))
@@ -209,6 +210,20 @@ async fn device_authorization(headers: HeaderMap, body: Bytes) -> Reply {
     let form = form_of(&headers, &body);
     let client = basic_credentials(&headers).0.or_else(|| form.get("client_id").cloned());
     Ok(match oauth::start_device_authorization(client.as_deref(), form.get("scope").map(String::as_str)).await {
+        Ok(v) => oauth_json(&v, 200),
+        Err(e) => oauth_error(&e),
+    })
+}
+
+/// Sign in with Agent ID: the typed data the Agent ID's wallet signs for this client.
+async fn agent_id_challenge(headers: HeaderMap, body: Bytes) -> Reply {
+    let ip = header_str(&headers, "x-forwarded-for").and_then(|v| v.split(',').next()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("local").to_string();
+    if rate_limited(&format!("oauth-agent-id:{ip}"), 30) {
+        return Ok(oauth_json(&json!({ "error": "slow_down", "error_description": "too many requests" }), 429));
+    }
+    let form = form_of(&headers, &body);
+    let client = basic_credentials(&headers).0.or_else(|| form.get("client_id").cloned()).unwrap_or_default();
+    Ok(match oauth::agent_id_challenge(&client, form.get("agent_id").map(String::as_str).unwrap_or("")).await {
         Ok(v) => oauth_json(&v, 200),
         Err(e) => oauth_error(&e),
     })
