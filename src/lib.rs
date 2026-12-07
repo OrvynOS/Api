@@ -46,7 +46,8 @@ pub fn rewrite_path(host: &str, path: &str) -> Option<String> {
     if path.starts_with("/v1/") || path.starts_with("/id/") || path.starts_with("/x402/") || path.starts_with("/erc8183/") {
         return Some(format!("/api{path}"));
     }
-    if path == "/mcp" || path.starts_with("/api/") {
+    // NFT metadata and artwork (token URIs point here)
+    if path == "/mcp" || path.starts_with("/api/") || path.starts_with("/nft/") {
         return Some(path.into());
     }
     None

@@ -51,6 +51,7 @@ fn host_routing() {
     assert_eq!(r(API_HOST, "/x402/supported").as_deref(), Some("/api/x402/supported"));
     assert_eq!(r(API_HOST, "/mcp").as_deref(), Some("/mcp"));
     assert_eq!(r(API_HOST, "/api/agents").as_deref(), Some("/api/agents"));
+    assert_eq!(r(API_HOST, "/nft/genesis/7.svg").as_deref(), Some("/nft/genesis/7.svg"), "NFT metadata and artwork");
     assert_eq!(r(API_HOST, "/dashboard"), None);
     // Every host: discovery, the attestation key and OAuth.
     assert_eq!(r("orvyn.cash", "/.well-known/openid-configuration").as_deref(), Some("/api/oauth/discovery"));
