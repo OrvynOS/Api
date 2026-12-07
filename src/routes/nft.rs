@@ -3,7 +3,9 @@
 //! transaction right away, and the metadata Orvyn hosts (Genesis and launchpad collections).
 
 use axum::body::{Body, Bytes};
-use axum::extract::Path;
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -16,7 +18,11 @@ pub fn routes() -> Router {
     Router::new()
         .route("/api/nft", get(overview))
         .route("/api/nft/mine", get(mine))
+        .route("/api/nft/collections", get(collections))
         .route("/api/nft/collections/{address}", get(collection))
+        .route("/api/nft/collections/{address}/items", get(items))
+        .route("/api/nft/items/{address}/{token}", get(item))
+        .route("/api/nft/activity", get(activity))
         .route("/api/nft/call", post(call))
         .route("/api/nft/tx", post(record_tx))
         .route("/api/launch", get(launch_status))
@@ -37,6 +43,29 @@ async fn mine(headers: HeaderMap) -> Reply {
 
 async fn collection(Path(address): Path<String>) -> Reply {
     ok(&nft::collection(&address).await?)
+}
+
+type Q = Query<HashMap<String, String>>;
+
+/// Search and sort: `q`, `sort` (trending, volume, floor, new), `limit`.
+async fn collections(Query(q): Q) -> Reply {
+    let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(48);
+    ok(&nft::collections_view(q.get("q").map(String::as_str), q.get("sort").map(String::as_str).unwrap_or("trending"), limit).await?)
+}
+
+/// A collection's NFTs: `status` (all, listed), `sort` (price, price_desc, id), `offset`, `limit`.
+async fn items(Path(address): Path<String>, Query(q): Q) -> Reply {
+    let n = |k: &str, d: i64| q.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+    ok(&nft::items(&address, q.get("status").map(String::as_str).unwrap_or("all"), q.get("sort").map(String::as_str).unwrap_or("price"), n("offset", 0), n("limit", 48)).await?)
+}
+
+async fn item(Path((address, token)): Path<(String, String)>) -> Reply {
+    ok(&nft::item(&address, &token).await?)
+}
+
+async fn activity(Query(q): Q) -> Reply {
+    let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
+    ok(&nft::activity_feed(q.get("collection").map(|s| s.to_lowercase()).as_deref(), q.get("tokenId").map(String::as_str), limit).await?)
 }
 
 /// The call for the person's Agentic Wallet: `{ action, ... }` (see `nft::call`).
