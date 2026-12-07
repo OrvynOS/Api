@@ -120,10 +120,12 @@ async fn one_person_or_agent_per_agent_id() {
     assert_eq!(link_own(&c, "nova").await.1["agentId"]["name"], "nova.ai");
     let (s, v) = play(&c).await;
     assert_eq!((s, &v["player"]["handle"], &v["player"]["agentId"]), (StatusCode::OK, &json!("nova"), &json!(true)));
-    // names that could pass for Orvyn can't be a person's, even if they hold them
+    // no name is reserved: whoever holds one can use it
     give("orvynsupport", &b);
     give("admin", &b);
-    assert!(link_own(&b, "orvynsupport").await.0 == StatusCode::BAD_REQUEST && link_own(&b, "admin").await.0 == StatusCode::BAD_REQUEST);
+    assert_eq!(link_own(&b, "orvynsupport").await.1["agentId"]["name"], "orvynsupport.ai");
+    assert_eq!(link_own(&b, "admin").await.1["ai"]["name"], "admin.ai", "replaces their other Agent ID");
+    assert_eq!(call("DELETE", "/api/agent-id?name=admin.ai", &b, json!({})).await.1["ai"], Value::Null);
 
     // ---------- in another wallet: that wallet signs ----------
     give("alice", &wallet);

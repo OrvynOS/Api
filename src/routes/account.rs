@@ -3,7 +3,8 @@
 
 use axum::body::Bytes;
 use axum::http::HeaderMap;
-use axum::routing::{get, post};
+use axum::extract::Query;
+use axum::routing::{get, post, put};
 use axum::Router;
 use orvyn_core::agentid;
 use orvyn_core::auth::{self, SignInPayload, SIGN_IN_CHAIN_ID, SIGN_IN_STATEMENT};
@@ -31,6 +32,7 @@ pub fn routes() -> Router {
         .route("/api/earn/withdraw", post(earn_withdraw))
         .route("/api/agent-id", get(agent_id).put(agent_id_link).delete(agent_id_unlink))
         .route("/api/agent-id/start", post(agent_id_start))
+        .route("/api/agent-id/use", put(agent_id_use))
         .route("/api/devices", post(device_add).delete(device_remove))
         .route("/api/health", get(health))
         .route("/api/index", get(index))
@@ -166,14 +168,41 @@ async fn me(headers: HeaderMap) -> Reply {
     ok(&v)
 }
 
-fn link_view(c: Option<agentid::Link>) -> serde_json::Value {
-    json!({ "agentId": c.map(|c| json!({ "name": agentid::full_name(&c.label), "wallet": c.wallet })) })
+/// The person's names: `agentId`, the one they go by (as before); `ai`, their Agent ID and who uses it
+/// (`usedBy`: null for themselves, or their agent); `domain`, their .eth or .bnb name.
+async fn link_view(account: &str) -> orvyn_core::Result<serde_json::Value> {
+    let name = |c: &agentid::Link| json!({ "name": agentid::full_name(&c.label), "wallet": c.wallet });
+    let ai = agentid::agent_id_of(account).await?;
+    let used_by = match ai.as_ref().and_then(|l| l.for_agent.clone()) {
+        Some(id) => sqlx::query_as::<_, (String, String, Option<String>)>("select id, name, handle from agents where id = $1 and lower(owner_account_id) = $2")
+            .bind(&id)
+            .bind(account.to_lowercase())
+            .fetch_optional(db())
+            .await?
+            .map(|(id, name, handle)| json!({ "id": id, "name": name, "handle": handle })),
+        None => None,
+    };
+    let agents: Vec<(String, String, Option<String>)> = sqlx::query_as("select id, name, handle from agents where lower(owner_account_id) = $1 order by created_at").bind(account.to_lowercase()).fetch_all(db()).await?;
+    Ok(json!({
+        "agents": agents.into_iter().map(|(id, name, handle)| json!({ "id": id, "name": name, "handle": handle })).collect::<Vec<_>>(),
+        "agentId": agentid::link_of(account).await?.as_ref().map(name),
+        "ai": ai.as_ref().map(|l| { let mut v = name(l); v["usedBy"] = json!(used_by); v }),
+        "domain": agentid::domain_of(account).await?.as_ref().map(name),
+    }))
 }
 
-/// The Agent ID linked to the signed-in person's account.
+/// The names linked to the signed-in person's account.
 async fn agent_id(headers: HeaderMap) -> Reply {
     let account = require_account(&headers, "Not signed in.")?;
-    ok(&link_view(agentid::link_of(&account).await?))
+    ok(&link_view(&account).await?)
+}
+
+/// Who uses the person's Agent ID: `{ "agentId": null }` for themselves, or one of their agents' ids.
+async fn agent_id_use(headers: HeaderMap, body: Bytes) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    let b = body_value(&body);
+    agentid::set_use(&account, b["agentId"].as_str().filter(|s| !s.is_empty())).await?;
+    ok(&link_view(&account).await?)
 }
 
 async fn agent_id_start(headers: HeaderMap, body: Bytes) -> Reply {
@@ -191,13 +220,15 @@ async fn agent_id_link(headers: HeaderMap, body: Bytes) -> Reply {
     }
     let b = body_value(&body);
     let proof = b["message"].as_str().zip(b["signature"].as_str());
-    ok(&link_view(Some(agentid::link_person(&account, b["name"].as_str().unwrap_or(""), proof, b["signatureRecovery"].as_str()).await?)))
+    agentid::link_person(&account, b["name"].as_str().unwrap_or(""), proof, b["signatureRecovery"].as_str()).await?;
+    ok(&link_view(&account).await?)
 }
 
-async fn agent_id_unlink(headers: HeaderMap) -> Reply {
+/// Unlink one name (`?name=alice.eth`), or every name with none.
+async fn agent_id_unlink(headers: HeaderMap, Query(q): Query<std::collections::HashMap<String, String>>) -> Reply {
     let account = require_account(&headers, "Not signed in.")?;
-    agentid::unlink_person(&account).await?;
-    ok(&link_view(None))
+    agentid::unlink_person(&account, q.get("name").map(String::as_str)).await?;
+    ok(&link_view(&account).await?)
 }
 
 /// The call that sends money from the person's own wallet, for that wallet to check and send.
