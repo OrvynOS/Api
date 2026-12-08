@@ -2,12 +2,11 @@
 //! the launchpad and market, a person's NFTs, calls for their Agentic Wallet, recording a
 //! transaction right away, and the metadata Orvyn hosts (Genesis and launchpad collections).
 
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query};
 use axum::http::HeaderMap;
-use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use orvyn_core::{nft, token_launcher};
@@ -109,18 +108,14 @@ async fn launch_tx(headers: HeaderMap, body: Bytes) -> Reply {
     ok(&token_launcher::record_tx(body_value(&body)["txHash"].as_str().unwrap_or("")).await?)
 }
 
-/// `<id>` is the metadata (JSON), `<id>.svg` the artwork.
+/// `<id>` is a token's metadata (JSON), `collection.json` the collection's.
 async fn genesis_meta(Path(id): Path<String>) -> Reply {
-    if let Some(n) = id.strip_suffix(".svg") {
-        let n: u64 = n.parse().map_err(|_| orvyn_core::Error::not_found("No such Genesis."))?;
-        if n == 0 || n > nft::GENESIS_SUPPLY as u64 {
-            return Err(orvyn_core::Error::not_found("No such Genesis.").into());
-        }
-        let r = Response::new(Body::from(nft::genesis_svg(n)));
-        return Ok(with_headers(r, &[("content-type", "image/svg+xml"), ("cache-control", "public, max-age=86400"), ("access-control-allow-origin", "*")]));
+    let cors = [("access-control-allow-origin", "*"), ("cache-control", "public, max-age=3600")];
+    if id == "collection" || id == "collection.json" {
+        return Ok(with_headers(ok(&nft::genesis_collection_meta())?, &cors));
     }
     let n: u64 = id.trim_end_matches(".json").parse().map_err(|_| orvyn_core::Error::not_found("No such Genesis."))?;
-    Ok(with_headers(ok(&nft::genesis_meta(n)?)?, &[("access-control-allow-origin", "*"), ("cache-control", "public, max-age=3600")]))
+    Ok(with_headers(ok(&nft::genesis_meta(n)?)?, &cors))
 }
 
 async fn draft_meta(Path((draft, id)): Path<(String, String)>) -> Reply {

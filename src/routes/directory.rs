@@ -77,7 +77,7 @@ pub fn public_card(c: &Card) -> Value {
         "handle": a.handle,
         "name": a.name,
         "symbol": a.symbol,
-        "hasToken": a.launchpad != "none",
+        "hasToken": a.token_address.is_some() || orvyn_core::launchpad::launches_itself(&a.launchpad),
         "icon": a.icon,
         "description": a.description,
         "status": a.status,

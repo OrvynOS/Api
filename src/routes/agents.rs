@@ -160,7 +160,7 @@ pub(crate) async fn create_as(owner: String, body: Bytes) -> Reply {
     c.number("rateLimitPerMinute", false, 1.0, 600.0, true);
     c.string("handle", false, true, 0, 40);
     check_tax(&mut c, "tax");
-    c.one_of("launchpad", &["fourmeme", "flap", "none"]);
+    c.one_of("launchpad", &["fourmeme", "flap", "orvyn", "none"]);
     check_ai(&mut c, true);
     if !c.ok() {
         return err(c.message(), 400);
@@ -196,7 +196,7 @@ async fn detail(headers: HeaderMap, Path(id): Path<String>) -> Reply {
         return err("agent not found", 404);
     }
     let installed = capabilities::agent_capabilities(&agent.id, true).await?;
-    let needs_funding = agent.status == "awaiting_funds" || agent.status == "failed" || (agent.status == "live" && agent.token_address.is_none() && agent.launchpad != "none");
+    let needs_funding = agent.status == "awaiting_funds" || agent.status == "failed" || (agent.status == "live" && agent.token_address.is_none() && orvyn_core::launchpad::launches_itself(&agent.launchpad));
     let (funding, balance, token) = tokio::join!(
         async { if needs_funding { orvyn_core::lifecycle::launch_funding(&agent).await.ok() } else { None } },
         async { evm::bnb_balance(&agent.evm_address).await.ok() },
@@ -822,6 +822,14 @@ async fn launch(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Repl
     let r = if raw.get("launchpad").is_some() {
         if !current_account(&headers).is_some_and(|a| a.to_lowercase() == agent.owner_account_id.to_lowercase()) {
             return err("only the agent's creator can launch its token", 403);
+        }
+        if raw["launchpad"] == "orvyn" {
+            let account = current_account(&headers).unwrap_or_default();
+            return match orvyn_core::token_launcher::agent_launch_call(&account, &agent).await {
+                Ok(v) => ok(&v),
+                Err(e) if matches!(e.kind, Kind::Invalid | Kind::Conflict | Kind::Forbidden | Kind::Unavailable) => err(e.message, 400),
+                Err(e) => err(e.message, 500),
+            };
         }
         let mut c = Check::new(&raw).unwrap();
         if c.one_of("launchpad", &["fourmeme", "flap"]).is_none() && c.ok() {

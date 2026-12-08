@@ -30,6 +30,7 @@ fn venue_title(v: &str) -> String {
         "uniswap" => "Uniswap".into(),
         "fourmeme" => "four.meme".into(),
         "flap" => "Flap".into(),
+        "orvyn" => "Orvyn".into(),
         other => {
             let mut c = other.chars();
             c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
