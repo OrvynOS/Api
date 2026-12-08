@@ -52,6 +52,10 @@ async fn auth_post(body: Bytes) -> Reply {
     }
     match auth::verify_sign_in(&p).await {
         Ok(s) => {
+            // a Binance Agent ID is the way in: a wallet signs in only for an account that has one linked
+            if orvyn_core::agentid::agent_id_of(&s.address).await?.is_none() {
+                return err("Orvyn signs you in with your Binance Agent ID. Use \"Sign in with Binance Agent ID\".", 403);
+            }
             if let Err(e) = orvyn_core::accounts::record_wallet_sign_in(&s.address).await {
                 eprintln!("[auth] recording sign-in: {}", e.message);
             }
@@ -104,31 +108,10 @@ async fn mobile_token(headers: HeaderMap, body: Bytes) -> Reply {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PrivyBody {
-    identity_token: String,
-}
-
-/// Sign in with email, X or Telegram (Privy). The web app gets the session cookie; Orvyn Mobile
-/// uses the returned token as `Authorization: Bearer`.
-async fn privy(headers: HeaderMap, body: Bytes) -> Reply {
-    if rate_limited(&format!("privy-signin:{}", client_ip(&headers)), 30) {
-        return err("Too many sign-in attempts; try again in a minute.", 429);
-    }
-    let b: PrivyBody = parse_body(&body, "identityToken required")?;
-    if !(20..=20_000).contains(&b.identity_token.len()) {
-        return err("identityToken required", 400);
-    }
-    match orvyn_core::accounts::sign_in_with_privy(&b.identity_token).await {
-        Ok(s) => {
-            let me = orvyn_core::accounts::user_view(Some(&s.user), &s.user.account_id);
-            let body = json!({ "accountId": s.user.account_id, "token": s.token, "firstSignIn": s.first_sign_in, "me": me });
-            Ok(set_cookie(json(&body), &session_cookie(Some(&s.token))))
-        }
-        Err(e) if e.kind == orvyn_core::error::Kind::Unauthorized || e.kind == orvyn_core::error::Kind::Invalid => err(e.message, 401),
-        Err(e) => Err(e.into()),
-    }
+/// Email sign-in (Privy) is closed: a Binance Agent ID is the way into Orvyn (POST /api/auth/agent-id).
+/// Privy now only holds agents' wallets.
+async fn privy(_headers: HeaderMap, _body: Bytes) -> Reply {
+    err("Orvyn signs you in with your Binance Agent ID. Use \"Sign in with Binance Agent ID\".", 410)
 }
 
 /// Sign in with a Binance Agent ID: the typed data its wallet signs.
