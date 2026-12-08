@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 
 use axum::body::Bytes;
-use axum::extract::Query;
+use axum::extract::{Path, Query};
 use axum::http::HeaderMap;
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
-use orvyn_core::points;
+use orvyn_core::{points, x_quests};
 use serde_json::json;
 
 use crate::http::*;
@@ -24,6 +25,12 @@ pub fn routes() -> Router {
         .route("/api/points/claim", get(claim))
         .route("/api/points/rewards", get(rewards))
         .route("/api/points/redeem", get(redeem))
+        .route("/api/points/x", get(x_status).delete(x_disconnect))
+        .route("/api/points/x/connect", post(x_connect))
+        .route("/api/points/x/callback", get(x_callback))
+        .route("/api/points/x/check", post(x_check))
+        .route("/api/admin/x-posts", get(x_posts).post(x_add_post))
+        .route("/api/admin/x-posts/{id}", post(x_set_post))
 }
 
 async fn mine(headers: HeaderMap) -> Reply {
@@ -81,4 +88,83 @@ async fn record_tx(headers: HeaderMap, body: Bytes) -> Reply {
         return err("Too many tries. Wait a minute.", 429);
     }
     ok(&points::record_tx(body_value(&body)["txHash"].as_str().unwrap_or("")).await?)
+}
+
+// ---------- X quests ----------
+
+async fn x_status(headers: HeaderMap) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    ok(&x_quests::status(&account).await?)
+}
+
+/// Start connecting X: `{ url }`, X's consent screen.
+async fn x_connect(headers: HeaderMap) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    if rate_limited(&format!("x-connect:{account}"), 10) {
+        return err("Too many tries. Wait a minute.", 429);
+    }
+    ok(&json!({ "url": x_quests::start(&account).await? }))
+}
+
+/// X sends the person back here after its consent screen.
+async fn x_callback(Query(q): Query<HashMap<String, String>>) -> Reply {
+    let back = |r: &str| empty(302, &[("location", r), ("cache-control", "no-store")]);
+    let fail = |why: &str| {
+        let safe = why.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let page = format!("<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>X not connected</title><body style=\"font:16px system-ui;background:#050608;color:#eef1f5;padding:40px\"><h1 style=\"font-size:20px\">X wasn't connected</h1><p>{safe}</p><p><a style=\"color:#7cc4ff\" href=\"{}\">Back to Points</a></p></body>", x_quests::points_url(""));
+        with_headers(axum::response::Html(page).into_response(), &[("cache-control", "no-store")])
+    };
+    if q.contains_key("error") {
+        return Ok(back(&x_quests::points_url("?x=cancelled#points-x")));
+    }
+    let (Some(state), Some(code)) = (q.get("state"), q.get("code")) else { return Ok(fail("X didn't send a code back.")) };
+    Ok(match x_quests::finish(state, code).await {
+        Ok(next) => back(&next),
+        Err(e) if e.kind == orvyn_core::error::Kind::Internal => {
+            eprintln!("[x] {}", e.message);
+            fail("Something went wrong connecting X. Try again.")
+        }
+        Err(e) => fail(&e.message),
+    })
+}
+
+/// Ask X what the person has done (follow, repost or like, posts about Orvyn). Each call reads the
+/// X API, so once a minute at most.
+async fn x_check(headers: HeaderMap) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    if rate_limited(&format!("x-check:{account}"), 1) {
+        return err("Checked a moment ago. Try again in a minute.", 429);
+    }
+    ok(&x_quests::check(&account).await?)
+}
+
+async fn x_disconnect(headers: HeaderMap) -> Reply {
+    let account = require_account(&headers, "Not signed in.")?;
+    ok(&json!({ "disconnected": x_quests::disconnect(&account).await? }))
+}
+
+async fn admin(headers: &HeaderMap) -> Result<(), ApiError> {
+    let subject = current_account(headers).map(|a| format!("user:{a}")).unwrap_or_default();
+    if !orvyn_core::social::safety::is_admin(&subject).await {
+        return Err(error("Only Orvyn's admin can do this.", 403));
+    }
+    Ok(())
+}
+
+async fn x_posts(headers: HeaderMap) -> Reply {
+    admin(&headers).await?;
+    ok(&json!({ "posts": x_quests::admin_posts().await? }))
+}
+
+/// Add a post to repost or like: `{ url, label }`.
+async fn x_add_post(headers: HeaderMap, body: Bytes) -> Reply {
+    admin(&headers).await?;
+    let b = body_value(&body);
+    ok(&json!({ "posts": x_quests::add_post(b["url"].as_str().unwrap_or(""), b["label"].as_str().unwrap_or("")).await? }))
+}
+
+/// Turn a post on or off: `{ active }`.
+async fn x_set_post(headers: HeaderMap, Path(id): Path<i32>, body: Bytes) -> Reply {
+    admin(&headers).await?;
+    ok(&json!({ "posts": x_quests::set_post_active(id, body_value(&body)["active"].as_bool().unwrap_or(false)).await? }))
 }
