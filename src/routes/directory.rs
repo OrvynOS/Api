@@ -54,7 +54,7 @@ pub struct Card {
 
 pub async fn load_agent_cards(limit: i64) -> Result<Vec<Card>, ApiError> {
     // Agents paused by Orvyn are hidden until released.
-    let rows: Vec<Agent> = sqlx::query_as("select * from agents where held_reason is null order by created_at desc limit $1").bind(limit).fetch_all(db()).await?;
+    let rows: Vec<Agent> = sqlx::query_as("select * from agents where held_reason is null and cancelled_at is null order by created_at desc limit $1").bind(limit).fetch_all(db()).await?;
     if rows.is_empty() {
         return Ok(vec![]);
     }

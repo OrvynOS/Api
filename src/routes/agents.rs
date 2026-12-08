@@ -36,6 +36,10 @@ pub fn routes() -> Router {
         .route("/api/agents/{id}/card", get(card_get).post(card_link).patch(card_update).delete(card_unlink))
         .route("/api/agents/{id}/chat", get(chat_get).post(chat_post))
         .route("/api/agents/{id}/exits", get(exits_get).delete(exits_cancel))
+        .route("/api/agents/{id}/cancel", get(cancel_get).post(cancel_post))
+        .route("/api/admin/me", get(admin_me))
+        .route("/api/admin/refunds", get(refunds_list))
+        .route("/api/admin/refunds/{rid}", post(refund_decide))
         .route("/api/agents/{id}/hires", post(hire_create).get(hires_list))
         .route("/api/agents/{id}/hiring", get(hiring_get))
         .route("/api/agents/{id}/hiring/{proposal}", post(hiring_decide))
@@ -629,6 +633,42 @@ async fn exits_get(headers: HeaderMap, Path(id): Path<String>) -> Reply {
         })).collect::<Vec<_>>(),
         "perps": [],
     }))
+}
+
+/// What cancelling the agent would mean (its refund window, and what would come back), or did mean.
+async fn cancel_get(headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let agent = owned(&headers, &id, "only the agent's creator can cancel it").await?;
+    ok(&orvyn_core::refunds::preview(&agent).await?)
+}
+
+/// Cancel the agent for good: its host comes down; inside the refund window a refund is opened.
+async fn cancel_post(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    let agent = owned(&headers, &id, "only the agent's creator can cancel it").await?;
+    let b = body_value(&body);
+    let typed = b["confirm"].as_str().unwrap_or("").trim().to_lowercase();
+    if typed != agent.symbol.to_lowercase() && typed != agent.name.to_lowercase() {
+        return err("Type the agent's name to confirm.", 400);
+    }
+    let owner = agent.owner_account_id.clone();
+    ok(&orvyn_core::refunds::cancel(agent, &owner).await?)
+}
+
+fn subject(headers: &HeaderMap) -> String {
+    current_account(headers).map(|a| format!("user:{a}")).unwrap_or_default()
+}
+
+async fn admin_me(headers: HeaderMap) -> Reply {
+    ok(&json!({ "admin": orvyn_core::social::safety::is_admin(&subject(&headers)).await }))
+}
+
+async fn refunds_list(headers: HeaderMap) -> Reply {
+    ok(&orvyn_core::refunds::list(&subject(&headers)).await?)
+}
+
+async fn refund_decide(headers: HeaderMap, Path(rid): Path<i32>, body: Bytes) -> Reply {
+    let b = body_value(&body);
+    let status = b["status"].as_str().unwrap_or("");
+    ok(&orvyn_core::refunds::decide(&subject(&headers), rid, status, b["note"].as_str()).await?)
 }
 
 async fn exits_cancel(headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
