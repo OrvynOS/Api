@@ -30,6 +30,7 @@ pub fn routes() -> Router {
         .route("/api/points/x/callback", get(x_callback))
         .route("/api/points/x/check", post(x_check))
         .route("/api/admin/x-posts", get(x_posts).post(x_add_post))
+        .route("/api/admin/points/bonus", get(bonus_list).post(bonus_grant))
         .route("/api/admin/x-posts/{id}", post(x_set_post))
 }
 
@@ -149,6 +150,22 @@ async fn admin(headers: &HeaderMap) -> Result<(), ApiError> {
         return Err(error("Only Orvyn's admin can do this.", 403));
     }
     Ok(())
+}
+
+/// Bonus points given so far (admins).
+async fn bonus_list(headers: HeaderMap) -> Reply {
+    admin(&headers).await?;
+    ok(&points::bonuses(200).await?)
+}
+
+/// Give bonus points (admins): `{ to: ["alice.ai", "0x…"], everyone?: true, points, reason }`.
+async fn bonus_grant(headers: HeaderMap, body: Bytes) -> Reply {
+    admin(&headers).await?;
+    let by = current_account(&headers).unwrap_or_default();
+    let b = body_value(&body);
+    let to: Vec<String> = b["to"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let granted = points::grant_bonus(&by, &to, b["everyone"].as_bool().unwrap_or(false), b["points"].as_i64().unwrap_or(0), b["reason"].as_str().unwrap_or("")).await?;
+    ok(&json!({ "granted": granted, "bonuses": points::bonuses(200).await? }))
 }
 
 async fn x_posts(headers: HeaderMap) -> Reply {

@@ -5840,7 +5840,7 @@ dependencies = [
  "hex",
  "orvyn-core",
  "orvyn-mail",
- "orvyn-mcp 0.1.0 (git+https://github.com/OrvynOS/Core?tag=v0.41.3)",
+ "orvyn-mcp 0.1.0 (git+https://github.com/OrvynOS/Core?tag=v0.42.0)",
  "orvyn-stack",
  "postgresql_embedded",
  "rand 0.9.5",
@@ -5860,7 +5860,7 @@ dependencies = [
 [[package]]
 name = "orvyn-arena"
 version = "0.1.0"
-source = "git+https://github.com/OrvynOS/Core?tag=v0.41.3#e507d0ba879ed342557b74a010312091439b56d0"
+source = "git+https://github.com/OrvynOS/Core?tag=v0.42.0#c5a39e309f900161009dddd654ced9906d58147f"
 dependencies = [
  "libm",
  "serde",
@@ -5870,7 +5870,7 @@ dependencies = [
 [[package]]
 name = "orvyn-core"
 version = "0.1.0"
-source = "git+https://github.com/OrvynOS/Core?tag=v0.41.3#e507d0ba879ed342557b74a010312091439b56d0"
+source = "git+https://github.com/OrvynOS/Core?tag=v0.42.0#c5a39e309f900161009dddd654ced9906d58147f"
 dependencies = [
  "aes-gcm",
  "alloy",
@@ -5897,7 +5897,7 @@ dependencies = [
  "num-bigint 0.4.8",
  "orvyn-arena",
  "orvyn-engine",
- "orvyn-mcp 0.1.0 (git+https://github.com/OrvynOS/Core?tag=v0.41.3)",
+ "orvyn-mcp 0.1.0 (git+https://github.com/OrvynOS/Core?tag=v0.42.0)",
  "oxc",
  "p256",
  "rand 0.9.5",
@@ -5963,7 +5963,7 @@ dependencies = [
 [[package]]
 name = "orvyn-mcp"
 version = "0.1.0"
-source = "git+https://github.com/OrvynOS/Core?tag=v0.41.3#e507d0ba879ed342557b74a010312091439b56d0"
+source = "git+https://github.com/OrvynOS/Core?tag=v0.42.0#c5a39e309f900161009dddd654ced9906d58147f"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5978,7 +5978,7 @@ dependencies = [
 [[package]]
 name = "orvyn-stack"
 version = "1.20.0"
-source = "git+https://github.com/OrvynOS/Stack?tag=v1.24.3#22c0310ea3d1b260563ed0adfb1b76cc0a80914e"
+source = "git+https://github.com/OrvynOS/Stack?tag=v1.25.0#7595659515f5e406f1b2de7bcf9f801c798337c0"
 dependencies = [
  "alloy",
  "async-trait",
