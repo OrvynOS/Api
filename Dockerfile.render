@@ -1,0 +1,5 @@
+# What Render builds: nothing. It pulls the image GitHub Actions built for this commit
+# (.github/workflows/image.yml), so a deploy costs Render a minute, not a full Rust build.
+# Render passes RENDER_GIT_COMMIT to builds; without it, the latest image.
+ARG RENDER_GIT_COMMIT=latest
+FROM ghcr.io/orvynos/api:${RENDER_GIT_COMMIT}

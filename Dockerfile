@@ -1,14 +1,21 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1-bookworm AS build
+# Built by GitHub Actions (.github/workflows/image.yml) into ghcr.io/orvynos/api; Render runs that
+# image (Dockerfile.render). Dependencies, orvyn-core and orvyn-stack included, are compiled in their
+# own layer (cargo-chef), so a change to this repo alone rebuilds in minutes.
+FROM rust:1-bookworm AS chef
+RUN cargo install cargo-chef --locked
 WORKDIR /src
-# Git dependencies (orvyn-core, orvyn-stack, orvyn-engine, orvyn-node). If they're private:
-#   docker build --secret id=repo_token,env=ORVYN_REPO_TOKEN .
-# (the token is used for this step only and isn't kept in the image)
+
+FROM chef AS planner
 COPY . .
-RUN --mount=type=secret,id=repo_token \
-    if [ -s /run/secrets/repo_token ]; then git config --global url."https://x-access-token:$(cat /run/secrets/repo_token)@github.com/".insteadOf "https://github.com/"; fi \
-    && CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release --bins \
-    && rm -f ~/.gitconfig
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --release --recipe-path recipe.json
+COPY . .
+RUN cargo build --release --bins
 
 # The Orvyn Engine player (game pages), at the version this API is tested with.
 FROM rust:1-bookworm AS engine
