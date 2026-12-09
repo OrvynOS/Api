@@ -678,7 +678,7 @@ async fn trading_approve(headers: HeaderMap, body: Bytes) -> Response {
     let h = headers.clone();
     with_caller!(headers, |s, via| async move {
         where_ok(&h).await?;
-        orvyn_core::trading::setup_approve(&s, &b["params"], b["signature"].as_str().unwrap_or("")).await
+        orvyn_core::trading::setup_approve(&s, &b["params"], b["signature"].as_str().unwrap_or(""), b["signatureRecovery"].as_str()).await
     })
 }
 
@@ -699,7 +699,9 @@ async fn trading_withdraw(headers: HeaderMap, body: Bytes) -> Response {
 async fn trading_withdraw_submit(headers: HeaderMap, body: Bytes) -> Response {
     let b = body_value(&body);
     let st = |k: &str| b[k].as_str().unwrap_or("").to_string();
-    with_caller!(headers, |s, via| async move { orvyn_core::trading::withdraw_submit(&s, &st("amount"), &st("fee"), &st("nonce"), &st("signature")).await })
+    let (amount, fee, nonce, signature) = (st("amount"), st("fee"), st("nonce"), st("signature"));
+    let recovery = b["signatureRecovery"].as_str().map(str::to_string);
+    with_caller!(headers, |s, via| async move { orvyn_core::trading::withdraw_submit(&s, &amount, &fee, &nonce, &signature, recovery.as_deref()).await })
 }
 
 async fn trading_markets(headers: HeaderMap) -> Response {
