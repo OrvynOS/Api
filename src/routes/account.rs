@@ -219,7 +219,11 @@ async fn money_send(headers: HeaderMap, body: Bytes) -> Reply {
     let account = require_account(&headers, "Not signed in.")?;
     let b = body_value(&body);
     let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
-    ok(&orvyn_core::money::send_call(&s("chain"), &s("symbol"), &s("amount"), &account, &s("to"))?)
+    let calls = orvyn_core::money::send_call(&s("chain"), &s("symbol"), &s("amount"), &account, &s("to"))?;
+    // the same transfer as a request for the person's own AI agent (signed in with an Agent ID)
+    let mut v = serde_json::to_value(&calls).map_err(|e| orvyn_core::error::Error::internal(e.to_string()))?;
+    v["agentic"] = serde_json::json!(orvyn_core::trading::agentic_calls(&calls, &account, &["Send the money"])?);
+    ok(&v)
 }
 
 /// Orvyn Earn: the vaults, and what the person has in them if they're signed in.
