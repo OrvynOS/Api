@@ -221,7 +221,7 @@ async fn pay_resolve(headers: HeaderMap, Query(q): Q) -> Reply {
                 Some(pool) => orvynpay::pool_view(pool).await.ok().is_some_and(|v| v.keys_by_account.contains_key(&format!("{:#x}", p.address))),
                 None => false,
             };
-            Ok(with_headers(json(&json!({ "address": p.address.to_string(), "label": p.label, "canReceivePrivately": private })), cors))
+            Ok(with_headers(json(&json!({ "address": p.address.to_string(), "label": p.label, "agentId": p.agent_id, "via": if p.agent_id { "OrvynPay" } else { "direct transfer" }, "canReceivePrivately": private })), cors))
         }
         Err(e) if e.kind == Kind::Invalid => Ok(with_headers(json_status(&json!({ "error": e.message }), 404), cors)),
         Err(_) => Ok(with_headers(json_status(&json!({ "error": "couldn't resolve that payee" }), 502), cors)),
