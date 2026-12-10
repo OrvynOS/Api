@@ -19,6 +19,7 @@ pub fn routes() -> Router {
         .route("/api/points", get(mine))
         .route("/api/points/referrer", post(referrer))
         .route("/api/points/leaderboard", get(leaderboard))
+        .route("/api/points/inviters", get(inviters))
         .route("/api/points/rules", get(rules))
         .route("/api/points/join", get(join))
         .route("/api/points/tx", post(record_tx))
@@ -49,6 +50,13 @@ async fn referrer(headers: HeaderMap, body: Bytes) -> Reply {
 }
 
 /// A page of the leaderboard: `?limit=20&offset=40` (limit 1–100). Signed in, your row is marked.
+/// Who brought the most people (qualified invites), a page at a time.
+async fn inviters(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Reply {
+    let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(20);
+    let offset = q.get("offset").and_then(|l| l.parse().ok()).unwrap_or(0);
+    ok(&points::inviters_page(limit, offset, current_account(&headers).as_deref()).await?)
+}
+
 async fn leaderboard(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Reply {
     let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
     let offset = q.get("offset").and_then(|l| l.parse().ok()).unwrap_or(0);
