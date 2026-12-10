@@ -48,9 +48,11 @@ async fn referrer(headers: HeaderMap, body: Bytes) -> Reply {
     ok(&points::set_referrer(&account, body_value(&body)["code"].as_str().unwrap_or("")).await?)
 }
 
-async fn leaderboard(Query(q): Query<HashMap<String, String>>) -> Reply {
+/// A page of the leaderboard: `?limit=20&offset=40` (limit 1–100). Signed in, your row is marked.
+async fn leaderboard(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Reply {
     let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
-    ok(&points::leaderboard(limit).await?)
+    let offset = q.get("offset").and_then(|l| l.parse().ok()).unwrap_or(0);
+    ok(&points::leaderboard_page(limit, offset, current_account(&headers).as_deref()).await?)
 }
 
 async fn rules() -> Reply {

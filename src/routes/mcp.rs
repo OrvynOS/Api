@@ -1,6 +1,6 @@
 //! The Orvyn MCP server (Streamable HTTP, stateless, JSON responses) at https://api.orvyn.cash/mcp:
 //! Orvyn's own tools (agents, identity, subscriptions, capabilities, games) and the trading tools
-//! (orvyn-core's mcp/: PancakeSwap, Uniswap, four.meme, Flap), from one endpoint.
+//! (crates/mcp: PancakeSwap, Uniswap, four.meme, Flap), from one endpoint.
 //!
 //! Read tools are public and return only allowlisted public data (the same as agent pages and the
 //! public read API). No tool signs or moves funds: trades and subscription payments come back as unsigned
@@ -186,7 +186,7 @@ fn tools() -> Vec<Value> {
         json!({ "name": "bind_agent_id_confirm", "title": "Send a signature for an Agent ID binding", "description": "An EIP-712 signature of the typedData bind_agent_id returned, from the Agent ID's wallet or the agent wallet (Binance's Agentic Wallet: data.signature, and data.signatureRecovery if given). Binds once both have signed.", "inputSchema": schema(json!({ "requestId": { "type": "string" }, "signature": { "type": "string", "description": "Hex, with or without 0x" }, "signatureRecovery": { "type": "string", "description": "Binance's signatureRecovery, if the signature is 64 bytes" } }), &["requestId", "signature"]), "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true } }),
         tool("bind_agent_id_status", "Agent ID binding status", "Where a binding is: pending (with which signatures are still needed, and the typedData), bound (with the OrvynID: page, identity document and mail address) or failed.", schema(json!({ "requestId": { "type": "string" } }), &["requestId"])),
         tool("points_rules", "Orvyn Points: how to earn", "What earns Orvyn Points (and each kind's daily limit), and the OrvynPoints contract on BNB Chain. Points aren't a token and have no cash value.", schema(json!({}), &[])),
-        tool("points_leaderboard", "Orvyn Points leaderboard", "The top accounts by Orvyn Points, by their Orvyn ID, and how many Agent ID wallets have joined on chain.", schema(json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }), &[])),
+        tool("points_leaderboard", "Orvyn Points leaderboard", "The top wallets by Orvyn Points on chain (what OrvynPoints on BNB Chain has credited them, not points still waiting off chain), by their Orvyn ID, a page at a time (limit, offset; total says how many there are), and how many Agent ID wallets have joined on chain.", schema(json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 100 }, "offset": { "type": "integer", "minimum": 0 } }), &[])),
         tool("points_join", "Join Orvyn Points on BNB Chain", "The unsigned call for the wallet that holds a Binance Agent ID to join OrvynPoints (once), naming who referred it, plus the exact baw contract-call commands for Binance's Agentic Wallet (Developer Mode on; it moves nothing, only gas). Then send the transaction hash to points_record_tx.", schema(json!({ "wallet": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The Agentic Wallet that holds the Agent ID" }, "ref": { "type": "string", "description": "Who referred you: their Orvyn ID (alice.ai) or address (optional)" } }), &["wallet"])),
         tool("points_claim", "Claim Orvyn Points on chain", "What a wallet can claim on OrvynPoints now (its cumulative total from the latest root, minus what it's had), with the unsigned claim call and the baw commands. Anyone can send a claim; the points go to the wallet.", schema(json!({ "wallet": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" } }), &["wallet"])),
         tool("points_rewards", "Orvyn Points rewards", "The rewards points can be redeemed for on OrvynPoints: perks and merch Orvyn delivers, and token rewards paid on the spot, with their cost and what's left.", schema(json!({}), &[])),
@@ -328,7 +328,7 @@ async fn call(name: &str, a: &Value, ip: &str) -> Value {
             };
         }
         "points_rules" => return res(Ok(json!({ "rules": orvyn_core::points::rules(), "contract": orvyn_core::points::contract().map(|c| format!("{c:#x}")), "note": "Points aren't a token and have no cash value." }))),
-        "points_leaderboard" => return res(orvyn_core::points::leaderboard(a["limit"].as_i64().unwrap_or(25)).await),
+        "points_leaderboard" => return res(orvyn_core::points::leaderboard_page(a["limit"].as_i64().unwrap_or(25), a["offset"].as_i64().unwrap_or(0), None).await),
         "points_join" => return res(orvyn_core::points::join_call_for_code(a["ref"].as_str(), Some(&text("wallet"))).await),
         "points_claim" => return res(orvyn_core::points_chain::claim_for(&text("wallet")).await),
         "points_rewards" => return res(orvyn_core::points_chain::rewards().await),
