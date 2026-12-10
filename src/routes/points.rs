@@ -32,6 +32,8 @@ pub fn routes() -> Router {
         .route("/api/points/x/check", post(x_check))
         .route("/api/admin/x-posts", get(x_posts).post(x_add_post))
         .route("/api/admin/points/bonus", get(bonus_list).post(bonus_grant))
+        .route("/api/admin/points/usdt", get(usdt_list))
+        .route("/api/admin/points/usdt/paid", post(usdt_paid))
         .route("/api/admin/x-posts/{id}", post(x_set_post))
 }
 
@@ -176,6 +178,22 @@ async fn bonus_grant(headers: HeaderMap, body: Bytes) -> Reply {
     let to: Vec<String> = b["to"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     let granted = points::grant_bonus(&by, &to, b["everyone"].as_bool().unwrap_or(false), b["points"].as_i64().unwrap_or(0), b["reason"].as_str().unwrap_or("")).await?;
     ok(&json!({ "granted": granted, "bonuses": points::bonuses(200).await? }))
+}
+
+/// Who finished "Start here" and is owed 1 USDT (admins), unpaid first.
+async fn usdt_list(headers: HeaderMap) -> Reply {
+    admin(&headers).await?;
+    ok(&points::starters(1000).await?)
+}
+
+/// Mark a batch paid (admins): `{ accounts: ["0x…"], tx: "0x…" }`.
+async fn usdt_paid(headers: HeaderMap, body: Bytes) -> Reply {
+    admin(&headers).await?;
+    let by = current_account(&headers).unwrap_or_default();
+    let b = body_value(&body);
+    let accounts: Vec<String> = b["accounts"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let marked = points::mark_starters_paid(&by, &accounts, b["tx"].as_str().unwrap_or("")).await?;
+    ok(&json!({ "marked": marked, "starters": points::starters(1000).await? }))
 }
 
 async fn x_posts(headers: HeaderMap) -> Reply {
