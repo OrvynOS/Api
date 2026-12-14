@@ -20,6 +20,7 @@ pub fn routes() -> Router {
         .route("/api/points/referrer", post(referrer))
         .route("/api/points/leaderboard", get(leaderboard))
         .route("/api/points/inviters", get(inviters))
+        .route("/api/activity", get(activity))
         .route("/api/points/rules", get(rules))
         .route("/api/points/join", get(join))
         .route("/api/points/tx", post(record_tx))
@@ -52,6 +53,12 @@ async fn referrer(headers: HeaderMap, body: Bytes) -> Reply {
 }
 
 /// A page of the leaderboard: `?limit=20&offset=40` (limit 1–100). Signed in, your row is marked.
+/// Recent public transactions on Orvyn (joins, check-ins, launches, tips), for the landing.
+async fn activity(Query(q): Query<HashMap<String, String>>) -> Reply {
+    let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(12);
+    ok(&orvyn_core::activity::recent(limit).await?)
+}
+
 /// Who brought the most people (qualified invites), a page at a time.
 async fn inviters(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Reply {
     let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(20);
